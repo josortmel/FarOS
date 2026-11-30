@@ -44,36 +44,52 @@ def no_abrir(url):
 
 
 def test_1207_sesenta_urls_lentas_caben_en_el_presupuesto_y_en_su_orden(monkeypatch):
-    # El 13-nov, 60 URL en serie con la red lenta pasaron de 600 s y la revista se cayó. A escala: 60 líneas que
-    # tardan 0,5 s cada una (30 s en serie) y un presupuesto de 3 s.
-    import time
+    # El 13-nov, 60 URL en serie con la red lenta pasaron de 600 s y la revista se cayó. #1372: sin reloj. Las URL se
+    # quedan COLGADAS (un Event que no se suelta hasta el final) y la nota tiene que volver igual, al agotar su
+    # presupuesto; si no lo respetara, no volvería nunca y el guardián de 10 s lo da por rojo. El paralelismo se
+    # comprueba contando cuántas hay abiertas a la vez, no cuántas caben en 3 s (antes: «hecho >= 20», de reloj).
+    import threading
 
     from faros import urls_deterministas as u
 
-    monkeypatch.setattr(u, "PRESUPUESTO_S", 3, raising=False)
+    monkeypatch.setattr(u, "PRESUPUESTO_S", 0.3, raising=False)
     buena = pagina()
+    suelta, candado = threading.Event(), threading.Lock()
+    abiertas = {"ahora": 0, "max": 0}
 
-    def lenta(url):
-        time.sleep(0.5)
-        return buena(url)
+    def colgada(url):
+        with candado:
+            abiertas["ahora"] += 1
+            abiertas["max"] = max(abiertas["max"], abiertas["ahora"])
+        try:
+            suelta.wait()
+            return buena(url)
+        finally:
+            with candado:
+                abiertas["ahora"] -= 1
 
     lineas = [
         linea(url=f"https://the-decoder.com/deepseek-flash-{i}/", titulo=f"DeepSeek V4.1 Flash número {i}")
         for i in range(60)
     ]
     lineas[57] = linea(url="https://the-decoder.com/", titulo="Portada al final")  # se decide sin abrir nada
-    t0 = time.monotonic()
-    out = u.comprobar_nota("\n".join(lineas), HOY, lenta)
-    tarda = time.monotonic() - t0
-    assert tarda < 4.5, tarda  # antes: 30 s
-    assert [r["titulo"] for r in out] == [
-        f"DeepSeek V4.1 Flash número {i}" if i != 57 else "Portada al final" for i in range(60)
-    ]
-    assert out[57]["resultado"] == "no_hecho" and "portada" in out[57]["motivo"]
-    tarde = [r for r in out if r["resultado"] == "incierto"]
-    assert tarde and all(u.A_TIEMPO in r["motivo"] for r in tarde)
-    assert {r["resultado"] for r in out} <= {"hecho", "incierto", "no_hecho"}
-    assert sum(r["resultado"] == "hecho" for r in out) >= 20  # 6 a la vez durante 3 s: unas 36
+    salida = {}
+    hilo = threading.Thread(target=lambda: salida.update(out=u.comprobar_nota("\n".join(lineas), HOY, colgada)))
+    hilo.start()
+    try:
+        hilo.join(10)  # guardián: solo salta si la nota espera a las URL colgadas
+        assert not hilo.is_alive(), "comprobar_nota no respeta su presupuesto: espera a las URL colgadas"
+        out = salida["out"]
+        assert abiertas["max"] == u.PARALELAS, abiertas  # 6 a la vez: ni en serie ni sin tope
+        assert [r["titulo"] for r in out] == [
+            f"DeepSeek V4.1 Flash número {i}" if i != 57 else "Portada al final" for i in range(60)
+        ]
+        assert out[57]["resultado"] == "no_hecho" and "portada" in out[57]["motivo"]
+        tarde = [r for i, r in enumerate(out) if i != 57]
+        assert all(r["resultado"] == "incierto" and u.A_TIEMPO in r["motivo"] for r in tarde)
+    finally:
+        suelta.set()
+        hilo.join(10)
 
 
 def test_1207_con_tiempo_de_sobra_sale_lo_mismo_que_en_serie():

@@ -2,6 +2,15 @@
 
 Notable changes to FarOS. Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 
+## 3.3.56 — 2026-11-30
+
+### Fixed
+- **Library: closing many tasks at once no longer loses their link.** When several tasks were closed together, the background worker that files their results in the Library gave up after four quick retries if the database was busy («database is locked» while upgrading from reading to writing). The file was registered later by the hourly scan, but without its task. The worker now waits up to 30 seconds, with a growing pause, before giving up; requests that someone is waiting for keep the short retry.
+- **The «running» glow no longer repaints on every frame.** It animated a text shadow; it now uses a drop-shadow filter that the compositor handles (362 repaints in 3 s down to 0, same glow). The month grid lost a transition that could never animate.
+
+### Tests
+- Timing assertions now check the property, not the clock: the library's «does not hang» bounds compare how the time grows from n to 4n (linear stays near ×4, a quadratic regex goes past ×8), and the URL budget test holds the slow requests on an event instead of measuring seconds. Each one was shown to fail with the bug it guards against.
+
 ## 3.3.55 — 2026-11-25
 
 ### Fixed

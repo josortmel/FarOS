@@ -900,14 +900,16 @@ textarea:focus-visible {
     opacity: 0.35;
   }
 }
-/* T3.2: el texto que late no cambia de opacidad (bajaría del 4.5:1); respira con el halo */
+/* T3.2: el texto que late no cambia de opacidad (bajaría del 4.5:1); respira con el halo.
+   #1173: el halo va en filter (drop-shadow, misma forma que el texto) y no en text-shadow:
+   el filtro lo anima el compositor; text-shadow repintaba el texto en cada fotograma. */
 @keyframes pulse-glow {
   0%,
   100% {
-    text-shadow: none;
+    filter: drop-shadow(0 0 0 transparent);
   }
   50% {
-    text-shadow: 0 0 10px currentColor;
+    filter: drop-shadow(0 0 5px currentColor);
   }
 }
 
@@ -3170,7 +3172,8 @@ body.is-dragging-cal .week__mini {
   display: flex;
   flex-direction: column;
   padding: var(--sp-3) var(--sp-5) var(--sp-4);
-  transition: flex-basis var(--t-med) var(--ease-out);
+  /* #1173: sin transition de flex-basis: de auto a 44 % no se interpola (nunca se animó);
+     animarla con un número sería mover la rejilla entera en cada fotograma. El panel entra con transform. */
 }
 .month.is-open .month__grid {
   flex: 0 0 44%;
