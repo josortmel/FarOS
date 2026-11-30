@@ -29,6 +29,25 @@ def _junction(link: Path, target: Path):
         pytest.skip("no se pueden crear junctions aquí: " + r.stderr)
 
 
+def _crece_lineal(f, hacer, n, etiqueta, tope=8.0):
+    """#1372: «no se cuelga» sin un plazo absoluto (que en la máquina lenta del CI falla sin fallo en el código). Se
+    mide f con una entrada de tamaño n y otra de 4n (lo mejor de 3): lineal ≈ ×4, cuadrática ≈ ×16. Falla si crece
+    más de `tope` veces. El suelo de 2 ms es para que el ruido de algo que tarda casi nada no decida."""
+    import time
+
+    def mejor(x):
+        ts = []
+        for _ in range(3):
+            t0 = time.perf_counter()
+            f(x)
+            ts.append(time.perf_counter() - t0)
+        return min(ts)
+
+    t1 = max(mejor(hacer(n)), 0.002)
+    t4 = mejor(hacer(4 * n))
+    assert t4 <= tope * t1, f"{etiqueta}: de n a 4n pasa de {t1 * 1000:.1f} ms a {t4 * 1000:.1f} ms (×{t4 / t1:.1f})"
+
+
 @pytest.fixture
 def mundo(tmp_path_factory):
     """Un árbol temporal con las raíces de la Spec §2; nada toca la casa."""
@@ -612,11 +631,11 @@ def test_rutas_de_texto_nunca_toca_una_unc(monkeypatch):
 
 
 def test_rutas_de_texto_no_se_cuelga_con_entrada_enorme():
-    import time
+    def hacer(k):
+        return "C:\\" + "a " * k + "\nC:\\" * (k // 20)
 
-    t0 = time.time()
-    r = L.rutas_de_texto("C:\\" + "a " * 100_000 + "\nC:\\" * 5000)
-    assert time.time() - t0 < 5 and len(r) <= 50
+    _crece_lineal(L.rutas_de_texto, hacer, 25_000, "rutas_de_texto")
+    assert len(L.rutas_de_texto(hacer(100_000))) <= 50
 
 
 def test_rutas_de_evidencia_segun_el_tipo(mundo):
@@ -865,22 +884,18 @@ def test_bc1_md_a_html_no_lanza_nunca():
 
 
 def test_bc2_lineas_enormes_se_escapan_sin_regex_cuadratica():
-    import time
-
-    for linea in (
-        "*" * 20000,
-        "[" * 20000,
-        "`" * 20000,
-        "_a" * 10000,
-        "[a](" * 5000,
-        "**a*" * 5000,
-        "<b>" * 7000,
-        "x" * 40000,
+    for unidad, veces in (
+        ("*", 20000),
+        ("[", 20000),
+        ("`", 20000),
+        ("_a", 10000),
+        ("[a](", 5000),
+        ("**a*", 5000),
+        ("<b>", 7000),
+        ("x", 40000),
     ):
-        t0 = time.time()
-        h = L.md_a_html(linea + " fin")
-        assert time.time() - t0 < 2, linea[:6]
-        assert "<script" not in h
+        _crece_lineal(L.md_a_html, lambda k, u=unidad: u * k + " fin", veces // 4, f"md_a_html {unidad!r}")
+        assert "<script" not in L.md_a_html(unidad * veces + " fin")
     assert "&lt;b&gt;" in L.md_a_html("<b>" * 7000) and "<b>" not in L.md_a_html("<b>" * 7000)
     larga = "**negrita** [a](https://a.test) " + "y" * 20000
     assert "<strong>" not in L.md_a_html(larga) and "<a " not in L.md_a_html(larga)
@@ -1084,17 +1099,16 @@ def test_lista_negra_generica_archivo_asterisco():
 
 
 @pytest.mark.parametrize(
-    "basura",
-    ["<img " * 40000, "<script " * 40000, "<a " * 40000, "<style>" * 30000, "<" * 80000],
+    "unidad,veces",
+    [("<img ", 40000), ("<script ", 40000), ("<a ", 40000), ("<style>", 30000), ("<", 80000)],
     ids=["img", "script", "a", "style", "lt"],
 )
-def test_vt1_regex_de_html_acotadas(basura):
-    import time
+def test_vt1_regex_de_html_acotadas(unidad, veces):
+    def ambas(s):
+        L._texto_de_html(s)
+        L._INTERACTIVO.search(s)
 
-    t0 = time.time()
-    L._texto_de_html(basura)
-    L._INTERACTIVO.search(basura)
-    assert time.time() - t0 < 1.0, basura[:8]
+    _crece_lineal(ambas, lambda k: unidad * k, veces // 4, f"html {unidad!r}")
 
 
 def test_vt1_las_acotaciones_no_cambian_el_resultado_normal():
@@ -1197,27 +1211,23 @@ def test_mut_blockquote_profundo_se_degrada_a_texto_sin_recurrir_en_exceso(mundo
 
 
 def test_vt7_titulo_acotado():
-    import time
-
-    for basura in ("<title>" * 20000, "<h1>" * 20000, "<title " * 20000, "<title>" + "x" * 300000):
-        t0 = time.time()
-        L._titulo(basura, True, "f.html")
-        assert time.time() - t0 < 1, basura[:9]
+    for etiqueta, hacer, n in (
+        ("<title>", lambda k: "<title>" * k, 5000),
+        ("<h1>", lambda k: "<h1>" * k, 5000),
+        ("<title ", lambda k: "<title " * k, 5000),
+        ("<title>x…", lambda k: "<title>" + "x" * k, 75000),
+    ):
+        _crece_lineal(lambda s: L._titulo(s, True, "f.html"), hacer, n, f"_titulo {etiqueta}")
     assert L._titulo("<html><title>Hola</title>", True, "f.html") == "Hola"
     assert L._titulo("x" * 70000 + "<title>Tarde</title>", True, "f.html") == "f"  # solo se busca en los primeros 64 KB
 
 
 def test_vt8_enlaces_md_acotados():
-    import time
-
     patrones = ["[a](", "**a ", "*a ", "_a ", "[", "`a", "a*b ", "[a" + "x" * 40 + "]("]
     SEP = chr(10) * 2
-    docs = [SEP.join([(p * 5000)[:19500]] * 20) for p in patrones]  # 20 parrafos de 19,5 KB
-    docs += [SEP.join([(p * 5000)[:4900]] * 20) for p in patrones]  # y de 4,9 KB (justo bajo el tope)
-    for d in docs:
-        t0 = time.time()
-        L.md_a_html(d)
-        assert time.time() - t0 < 1, d[:12]
+    for p in patrones:
+        # 20 párrafos de 4,875 KB (n) y de 19,5 KB (4n): el tamaño del párrafo es lo que haría explotar una regex
+        _crece_lineal(L.md_a_html, lambda k, p=p: SEP.join([(p * 5000)[:k]] * 20), 4875, f"enlaces {p[:6]!r}")
     assert ">" + "a" * 600 + "</a>" not in L.md_a_html(
         "[" + "a" * 600 + "](https://a.test)"
     )  # etiqueta > 500: no es enlace [..](..)

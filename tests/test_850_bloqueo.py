@@ -79,11 +79,66 @@ def test_muchos_cierres_con_muchas_rutas_usan_un_solo_hilo_y_registran_todo(m, c
         t = _ticket(m.conn, title=f"cierre {k}")
         L.al_cerrar(m.conn, t["id"], "file_path", " ".join(rutas[k * 3 : k * 3 + 8]), m.env)
         hilos |= {h.ident for h in threading.enumerate() if h.name == "biblioteca-cierre"}
-    L.esperar_pendientes()
+    assert L.esperar_pendientes() is True
     assert len(hilos) == 1, hilos
-    assert "locked" not in caplog.text and "Traceback" not in caplog.text
+    # #1431: el aviso de rendirse dice «bloqueada», no «locked»: mirar las dos, o la comprobación no salta nunca.
+    assert "bloqueada" not in caplog.text and "locked" not in caplog.text and "Traceback" not in caplog.text
     assert len(_filas(m.conn, origen="cierre")) == len({r for k in range(20) for r in rutas[k * 3 : k * 3 + 8]})
     assert m.conn.execute("SELECT count(DISTINCT ticket_id) FROM library_links").fetchone()[0] == 20
+
+
+def test_el_worker_no_se_rinde_ante_un_bloqueo_largo_y_no_pierde_el_enlace(m, monkeypatch, caplog):
+    """#1431: en el CI (máquina lenta), registrar() se rindió tras sus 4 intentos (~0,5 s) y un cierre perdió un
+    fichero (59 de 60). El recorrido de cada hora lo vuelve a registrar, pero SIN ticket (library.py, la llamada
+    con origen «scan»): el enlace del cierre se perdía para siempre. En el worker nadie espera la respuesta, así
+    que puede tener más paciencia que una petición. Sin reloj: el bloqueo se fuerza las primeras 6 veces."""
+    rutas = [str(_w(m.ses / "largo" / f"n{i}.md", f"# Nota {i}")) for i in range(L.EN_LINEA_HASTA + 3)]
+    victima = os.path.normcase(os.path.realpath(rutas[2]))
+    intentos = {"n": 0}
+    real = L._registrar
+
+    def bloqueada_al_principio(conn, ruta, *a, **k):
+        if os.path.normcase(os.path.realpath(str(ruta))) == victima and intentos["n"] < 6:
+            intentos["n"] += 1
+            raise L._Bloqueada()
+        return real(conn, ruta, *a, **k)
+
+    monkeypatch.setattr(L, "_registrar", bloqueada_al_principio)
+    monkeypatch.setattr(L.time, "sleep", lambda s: None)  # las esperas entre intentos no importan aquí
+    L.parar_worker()
+    t = _ticket(m.conn, title="cierre con un bloqueo largo")
+    assert L.al_cerrar(m.conn, t["id"], "file_path", " ".join(rutas), m.env) == 0  # va al worker
+    vacia = L.esperar_pendientes()
+    enlazadas = m.conn.execute(
+        "SELECT count(*) FROM library_links l JOIN library_items i ON i.id = l.item_id WHERE l.ticket_id=?", (t["id"],)
+    ).fetchone()[0]
+    assert enlazadas == len(rutas), f"{enlazadas} de {len(rutas)} enlazadas al ticket"
+    assert intentos["n"] == 6
+    assert "bloqueada" not in caplog.text
+    assert vacia is True
+
+
+def test_en_linea_se_sigue_rindiendo_pronto(m, monkeypatch, caplog):
+    """Dentro de una petición (cierres con pocas rutas) no se espera: 4 intentos y se rinde, como antes, y lo dice."""
+    ruta = str(_w(m.ses / "corto" / "n.md", "# Nota"))
+    intentos = {"n": 0}
+
+    def siempre_bloqueada(conn, ruta, *a, **k):
+        intentos["n"] += 1
+        raise L._Bloqueada()
+
+    monkeypatch.setattr(L, "_registrar", siempre_bloqueada)
+    monkeypatch.setattr(L.time, "sleep", lambda s: None)
+    with caplog.at_level(logging.WARNING):
+        assert L.registrar(m.conn, ruta, None, "cierre", env=m.env) is None
+    assert intentos["n"] == 4
+    assert "bloqueada" in caplog.text
+
+
+def test_esperar_pendientes_dice_si_se_agoto_el_plazo(monkeypatch):
+    """#1431: antes volvía en silencio; un test podía pasar o fallar por otra cosa sin saberlo."""
+    monkeypatch.setattr(L._cola, "unfinished_tasks", 1, raising=False)
+    assert L.esperar_pendientes(timeout=0.05) is False
 
 
 def test_el_worker_cierra_su_conexion_al_parar(m, monkeypatch):

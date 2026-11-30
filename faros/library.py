@@ -484,21 +484,30 @@ def registrar(
     proyecto=None,
     env: Entorno | None = None,
     pasada: str | None = None,
+    paciencia_s: float | None = None,
 ) -> int | None:
     """Registra (o actualiza) una entrada y sus enlaces. Devuelve su id, o None si la ruta no está
     permitida, no existe o algo falla. NUNCA lanza. Va en un SAVEPOINT: no deja filas a medias.
     Si otro escritor confirma entre la lectura y la escritura (database is locked al instante) y no hay
-    transacción ajena abierta, se repite hasta 4 veces."""
+    transacción ajena abierta, se repite: 4 veces (~0,5 s) dentro de una petición, o, con `paciencia_s`,
+    hasta agotar ese tiempo (el worker de los cierres, al que nadie espera: #1431, en el CI se rindió
+    y un cierre perdió el enlace de un fichero)."""
     try:
         reintentable = not conn.in_transaction
     except Exception:
         reintentable = False
-    for intento in range(4 if reintentable else 1):
+    fin = time.monotonic() + paciencia_s if (paciencia_s and reintentable) else None
+    intento = 0
+    while True:
         try:
             return _registrar(conn, ruta, clase, origen, ticket_id, job_id, run_id, proyecto, env, pasada, reintentable)
         except _Bloqueada:
-            time.sleep(0.05 * (intento + 1))
-    log.warning("biblioteca: registrar(%s) sigue bloqueada tras reintentar", ruta)
+            intento += 1
+            otra = intento < 4 if fin is None else time.monotonic() < fin
+            if not reintentable or not otra:
+                break
+            time.sleep(min(0.05 * intento, 0.5))
+    log.warning("biblioteca: registrar(%s) sigue bloqueada tras reintentar %d veces", ruta, intento)
     return None
 
 
@@ -903,6 +912,8 @@ def entorno_cacheado() -> Entorno:
 
 
 EN_LINEA_HASTA = 5  # más rutas que esto se registran en un hilo: 50 rutas son ~400 ms dentro de la petición
+# #1431: el worker no tiene a nadie esperando, así que aguanta un bloqueo largo en vez de rendirse a los ~0,5 s.
+PACIENCIA_WORKER_S = 30.0
 _cola: queue.Queue = queue.Queue()
 _worker_lock = threading.Lock()
 _worker_hilo: list = [None]
@@ -932,7 +943,15 @@ def _worker() -> None:
 
                         conexiones[db_path] = db.connect(db_path)
                     for ruta in rutas:
-                        registrar(conexiones[db_path], ruta, None, "cierre", ticket_id=ticket_id, env=env)
+                        registrar(
+                            conexiones[db_path],
+                            ruta,
+                            None,
+                            "cierre",
+                            ticket_id=ticket_id,
+                            env=env,
+                            paciencia_s=PACIENCIA_WORKER_S,
+                        )
                 except Exception:
                     log.exception("biblioteca: el registro en segundo plano de #%s falló", ticket_id)
             finally:
@@ -962,11 +981,13 @@ def _encolar(db_path: str, ticket_id: int, rutas: list[str], env: Entorno) -> No
     _cola.put((db_path, ticket_id, rutas, env))
 
 
-def esperar_pendientes(timeout: float = 15.0) -> None:
-    """Espera a que el worker vacíe la cola (apagado del daemon, tests)."""
+def esperar_pendientes(timeout: float = 15.0) -> bool:
+    """Espera a que el worker vacíe la cola (apagado del daemon, tests). Devuelve si se vació: antes
+    volvía en silencio al agotar el plazo, y quien esperaba no sabía si había acabado (#1431)."""
     fin = time.monotonic() + timeout
     while _cola.unfinished_tasks and time.monotonic() < fin:
         time.sleep(0.01)
+    return not _cola.unfinished_tasks
 
 
 def parar_worker(timeout: float = 10.0) -> None:
