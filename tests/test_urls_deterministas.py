@@ -453,3 +453,70 @@ def test_dns_caido_es_incierto_no_no_hecho():
         "https://example.com/x", "https://p.com/a", "t", abrir_url=lambda x: u.abrir(x, resolver=caido)
     )
     assert r["resultado"] == "incierto"
+
+
+# #1430 (Prima, 30-nov-2026): quejas de la revista de la semana 48.
+def test_1430_cifra_con_cero_inicial_vale_si_la_pagina_lo_escribe_sin_el():
+    # run 93 (26-nov): el ítem decía 0.45 y la página «.45»; el trabajador quitó la cifra para que pasara
+    abrir = pagina(cuerpo_extra="<p>Recall rises to .45 with the new index.</p>")
+    r = comprobar_linea(linea(texto="qué cambia para nosotros: recall de 0.45 con el índice nuevo"), HOY, abrir)
+    assert r["resultado"] == "hecho", r
+
+
+def test_1430_cifra_con_cero_inicial_sigue_fallando_si_no_esta_de_ninguna_forma():
+    abrir = pagina(cuerpo_extra="<p>Recall rises to .55 with the new index.</p>")
+    r = comprobar_linea(linea(texto="qué cambia para nosotros: recall de 0.45 con el índice nuevo"), HOY, abrir)
+    assert r["resultado"] == "no_hecho" and "0.45" in r["motivo"], r
+
+
+def test_1430_un_porcentaje_en_la_pagina_vale_para_la_cifra_sin_el_signo():
+    abrir = pagina(cuerpo_extra="<p>Accuracy reaches 97% on the held-out set.</p>")
+    r = comprobar_linea(linea(texto="qué cambia para nosotros: 97 de precisión"), HOY, abrir)
+    assert r["resultado"] == "hecho", r
+
+
+def test_1430_titulo_vacio_cae_en_og_title_y_luego_en_h1():
+    from faros.urls_deterministas import titulo_de_pagina
+
+    assert titulo_de_pagina('<title>  </title><meta property="og:title" content="Mass Spec Skills"><h1>Otro</h1>') == (
+        "Mass Spec Skills"
+    )
+    assert titulo_de_pagina("<title></title><h1 class='x'>Mass <em>Spec</em> Skills</h1>") == "Mass Spec Skills"
+    assert titulo_de_pagina("<title>Con título</title><h1>No</h1>") == "Con título"
+    assert titulo_de_pagina("<html><body>nada</body></html>") == ""
+
+
+def test_1430_los_cuatro_casos_de_hilo_para_el_cero_inicial():
+    from faros.urls_deterministas import cifra_en
+
+    assert cifra_en("0.45", "recall .45 in the test")
+    assert cifra_en("0.45", "recall 0,45 in the test")
+    assert not cifra_en("0.45", "recall 45 in the test")
+    assert not cifra_en("0.45", "recall 4.5 in the test")
+
+
+def test_1430_la_salida_dice_si_el_titulo_salio_del_h1_y_no_lo_dice_si_salio_del_title():
+    cuerpo = "<html><head><title></title></head><body><h1>Mass Spec Skills</h1></body></html>"
+
+    def abrir_h1(url):
+        from faros.urls_deterministas import titulo_de_pagina
+
+        return url, titulo_de_pagina(cuerpo), cuerpo
+
+    r = comprobar_linea(linea(titulo="Mass Spec Skills para agentes", texto="por qué importa: nada"), HOY, abrir_h1)
+    assert r["resultado"] == "hecho" and r.get("title_de") == "h1", r
+    r = comprobar_linea(linea(), HOY, pagina())
+    assert r["resultado"] == "hecho" and "title_de" not in r, r
+
+
+def test_1430_una_pagina_que_llega_en_gzip_sin_pedirlo_se_descomprime():
+    # el caso REAL del run 93: deepmind.google manda gzip aunque no se le pida, y el <title> salía vacío
+    import gzip
+
+    from faros.urls_deterministas import cuerpo_de, titulo_de_pagina
+
+    html_ = "<html><head><title>Mass Spec Skills — Google DeepMind</title></head><body>x</body></html>"
+    assert titulo_de_pagina(cuerpo_de(gzip.compress(html_.encode()))) == "Mass Spec Skills — Google DeepMind"
+    assert cuerpo_de(html_.encode()) == html_
+    # cortado a mitad (se leen como mucho 400.000 bytes): se descomprime lo que haya, sin romper
+    assert "Mass Spec" in cuerpo_de(gzip.compress((html_ + "y" * 900_000).encode())[:2000])
