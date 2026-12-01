@@ -2,6 +2,13 @@
 
 Notable changes to FarOS. Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 
+## 3.3.57 — 2026-12-01
+
+### Fixed
+- **URL checks read pages sent in gzip.** Some servers (deepmind.google) send a gzip body even when it was not asked for; it was read as text, the page title came out empty and the item was left «uncertain». A body that starts with the gzip signature is now decompressed (also when it arrives cut at the read limit, with a 4 MB cap on the output).
+- **The page title falls back to og:title and the first h1** when the `<title>` is empty; the result says where the title came from when it was not the `<title>`.
+- **«.45» counts as 0.45.** A figure such as 0.45 now matches a page that writes «.45» or «,45», and still does not match «45» or «4.5».
+
 ## 3.3.56 — 2026-11-30
 
 ### Fixed

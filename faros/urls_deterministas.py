@@ -45,6 +45,7 @@ import socket
 import sys
 import urllib.error
 import urllib.request
+import zlib
 from datetime import date, timedelta
 from pathlib import Path
 from urllib.parse import urlparse
@@ -161,9 +162,40 @@ def abrir(url, timeout=TIMEOUT_PRINCIPAL, resolver=None):
     opener = urllib.request.build_opener(_RedireccionSegura(resolver))
     with opener.open(req, timeout=timeout) as r:
         final = r.geturl()
-        cuerpo = r.read(400_000).decode("utf-8", errors="ignore")
-    m = re.search(r"<title[^>]*>(.*?)</title>", cuerpo, re.S | re.I)
-    return final, html.unescape(m.group(1)).strip() if m else "", cuerpo
+        cuerpo = cuerpo_de(r.read(400_000))
+    return final, titulo_de_pagina(cuerpo), cuerpo
+
+
+def cuerpo_de(datos):
+    """Bytes de la respuesta → texto. #1430 (Prima, 30-nov): algunos servidores (deepmind.google) mandan gzip aunque no
+    se les pida; sin descomprimir, el <title> salía vacío y el ítem «incierto» (run 93, 26-nov). Se lee como mucho
+    400.000 bytes, así que puede llegar cortado: se descomprime lo que haya, con un tope de 4 MB de salida."""
+    if datos[:2] == b"\x1f\x8b":
+        try:
+            datos = zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(datos, 4_000_000)
+        except zlib.error:
+            pass
+    return datos.decode("utf-8", errors="ignore")
+
+
+def titulo_y_fuente(cuerpo):
+    """(título, de dónde sale): el <title>; si viene vacío, og:title; si tampoco, el primer <h1> sin etiquetas.
+    #1430 (Prima, 30-nov): en el run 93 (26-nov) una entrada de DeepMind tenía el <title> vacío y salía «incierto»
+    con el título correcto en el h1. La fuente va en la salida para distinguir un «hecho» por el h1 de uno por el title."""
+    for fuente, pat in (
+        ("title", r"<title[^>]*>(.*?)</title>"),
+        ("og:title", r'<meta[^>]+property=["\']og:title["\'][^>]*content=["\']([^"\']*)'),
+        ("h1", r"<h1[^>]*>(.*?)</h1>"),
+    ):
+        m = re.search(pat, cuerpo, re.S | re.I)
+        t = " ".join(html.unescape(re.sub(r"<[^>]+>", "", m.group(1))).split()) if m else ""
+        if t:
+            return t, fuente
+    return "", None
+
+
+def titulo_de_pagina(cuerpo):
+    return titulo_y_fuente(cuerpo)[0]
 
 
 def palabras(t):
@@ -212,6 +244,8 @@ def cifra_en(n, visible):
     variantes = {n, n.replace(".", ",")}
     if n.endswith(".0"):
         variantes.add(n[:-2])
+    if n.startswith("0."):  # #1430: la página puede escribir «.45» por 0.45 (run 93, 26-nov)
+        variantes |= {n[1:], n[1:].replace(".", ",")}
     return any(re.search(r"(?<![\d.,])" + re.escape(v) + r"(?![\d])", visible) for v in variantes)
 
 
@@ -315,6 +349,9 @@ def comprobar_linea(linea, hoy=None, abrir_url=None, desde=None, urls_previas=No
         try:
             final, t, cuerpo = abrir_url(url)
             r.update(url_final=final, title=t)
+            fuente_t = titulo_y_fuente(cuerpo)
+            if t and fuente_t[0] == t and fuente_t[1] != "title":  # #1430: solo se marca si no salió del <title>
+                r.update(title_de=fuente_t[1])
             version = re.search(r"\bv?(\d+\.\d+\.\d+)\b", titulo)
             if es_portada(final):
                 r.update(resultado="no_hecho", motivo="la URL redirige a la portada (¿slug inventado?)")
