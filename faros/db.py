@@ -45,7 +45,7 @@ def _fichero_db(d: Path) -> Path:
 DATA_DIR = _env.data_dir()
 DEFAULT_DB = _fichero_db(DATA_DIR)
 
-SCHEMA_VERSION = 19  # v19 (#1346, 25-nov): la huella de las tareas con etiquetas en la misma línea se vuelve a tomar con la partición nueva, sin contar como cambio de criterio; v18 (#1346, 23-nov): tickets.piezas_huella, la huella del criterio en piezas al pasar a in_progress (y la de las que ya estaban en curso, al migrar); v17 (#1098, 18-nov): fuera la decisions_fts vieja y sus triggers (temporales de la v16), la vigentes usa los tramos sobre decisions_fts2 tras pasar el set ciego de Prima (70f0dc57); v16 (#1098, 18-nov, Prima): vuelve decisions_fts (title, context) al lado de la nueva, para que la vigentes de FarOS sea la de la 3.3.41 mientras el arreglo se mide a ciegas; v15 (#1098, 18-nov): decisions_fts2 indexa también la respuesta y su motivo; v14 (#1279, 17-nov): library_items.clase admite 'informe' (tabla reconstruida); v13 (#1078, 11-nov): credential_changes (quién cambió qué de una clave, nunca el valor); v12 (#919, 9-nov): decisions.superseded_by/supersede_kind/supersede_reason/marked_by/decidido_por/valid_until; v11 (#866, 4-nov): Biblioteca (library_items, library_links, library_fts), copia previa forzada; v10 (#666, 29-oct): las rechazadas no guardan fecha; v9 (#657, 22-oct): decision_history.surface; v8 (#377, 16-oct): ticket_history.provenance; v7 (#451, 8-oct): runs.verdict admite 'uncertain'; v6 (#460, 7-oct): credentials (Claves); v5 (T1.1, 7-sep): tickets.weekday
+SCHEMA_VERSION = 20  # v20 (#1435, 2-dic): ticket_edits, el valor de antes y el de después de cada edición del título, la descripción o el criterio; v19 (#1346, 25-nov): la huella de las tareas con etiquetas en la misma línea se vuelve a tomar con la partición nueva, sin contar como cambio de criterio; v18 (#1346, 23-nov): tickets.piezas_huella, la huella del criterio en piezas al pasar a in_progress (y la de las que ya estaban en curso, al migrar); v17 (#1098, 18-nov): fuera la decisions_fts vieja y sus triggers (temporales de la v16), la vigentes usa los tramos sobre decisions_fts2 tras pasar el set ciego de Prima (70f0dc57); v16 (#1098, 18-nov, Prima): vuelve decisions_fts (title, context) al lado de la nueva, para que la vigentes de FarOS sea la de la 3.3.41 mientras el arreglo se mide a ciegas; v15 (#1098, 18-nov): decisions_fts2 indexa también la respuesta y su motivo; v14 (#1279, 17-nov): library_items.clase admite 'informe' (tabla reconstruida); v13 (#1078, 11-nov): credential_changes (quién cambió qué de una clave, nunca el valor); v12 (#919, 9-nov): decisions.superseded_by/supersede_kind/supersede_reason/marked_by/decidido_por/valid_until; v11 (#866, 4-nov): Biblioteca (library_items, library_links, library_fts), copia previa forzada; v10 (#666, 29-oct): las rechazadas no guardan fecha; v9 (#657, 22-oct): decision_history.surface; v8 (#377, 16-oct): ticket_history.provenance; v7 (#451, 8-oct): runs.verdict admite 'uncertain'; v6 (#460, 7-oct): credentials (Claves); v5 (T1.1, 7-sep): tickets.weekday
 
 # Definición v3 de las dos tablas que se RECONSTRUYEN al migrar desde v2
 # (SQLite no permite quitar NOT NULL con ALTER). Se usan tanto en SCHEMA
@@ -333,6 +333,19 @@ CREATE TABLE IF NOT EXISTS credential_changes (
   despues       TEXT,
   changed_by    TEXT NOT NULL,
   at            TEXT NOT NULL
+);
+
+-- v20 (#1435): el valor de antes y el de después de cada edición del título, la descripción o el criterio
+-- de una tarea (ticket_history solo dice «editado: description»; el 27-nov una descripción pisada se sacó
+-- de la copia diaria). Append-only.
+CREATE TABLE IF NOT EXISTS ticket_edits (
+  id         INTEGER PRIMARY KEY,
+  ticket_id  INTEGER NOT NULL REFERENCES tickets(id),
+  field      TEXT NOT NULL,
+  antes      TEXT,
+  despues    TEXT,
+  changed_by TEXT NOT NULL,
+  changed_at TEXT NOT NULL
 );
 
 -- v3: bisagras. Opciones LITERALES en JSON [{label, text}], nunca A/B/C.

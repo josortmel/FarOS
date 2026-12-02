@@ -520,3 +520,28 @@ def test_1430_una_pagina_que_llega_en_gzip_sin_pedirlo_se_descomprime():
     assert cuerpo_de(html_.encode()) == html_
     # cortado a mitad (se leen como mucho 400.000 bytes): se descomprime lo que haya, sin romper
     assert "Mass Spec" in cuerpo_de(gzip.compress((html_ + "y" * 900_000).encode())[:2000])
+
+
+# 1-dic-2026 (run 99 de la revista): la entrada de OpenAI no declara su fecha en meta ni en JSON-LD; los únicos <time>
+# son los de «Keep reading» (18, 17 y 16-nov) y el script tomó el primero como fecha de la página → no_hecho falso.
+def _pagina_con_times(*fechas):
+    times = "".join(f'<time datetime="{f}">x</time>' for f in fechas)
+    cuerpo = (
+        "<html><head><title>DeepSeek V4.1 Flash beats rivals</title></head>"
+        f"<body><p>Scores 77.0 % on DeepSWE at 0.20 dollars per task.</p>{times}</body></html>"
+    )
+
+    def abrir(url):
+        return "https://the-decoder.com/deepseek-flash/", "DeepSeek V4.1 Flash beats rivals", cuerpo
+
+    return abrir
+
+
+def test_varios_time_con_fechas_distintas_no_fechan_la_pagina():
+    r = comprobar_linea(linea(), HOY, _pagina_con_times("2026-10-05", "2026-10-04", "2026-10-03T09:00:00.000Z"))
+    assert r["resultado"] == "hecho", r
+
+
+def test_un_solo_time_sigue_fechando_la_pagina():
+    r = comprobar_linea(linea(), HOY, _pagina_con_times("2026-10-05"))
+    assert r["resultado"] == "no_hecho" and "fecha" in r["motivo"], r

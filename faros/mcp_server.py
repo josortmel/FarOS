@@ -484,6 +484,7 @@ def update_ticket(
     ticket_id: int,
     title: str | None = None,
     description: str | None = None,
+    append_description: str | None = None,
     priority: str | None = None,
     due_at: str | None = None,
     verify_criteria: str | None = None,
@@ -499,7 +500,10 @@ def update_ticket(
     verification_level: str | None = None,
     clear: list[str] | None = None,
 ) -> dict:
-    """Edit ticket fields (same PATCH as the UI). verification_level (#414): self | peer |
+    """Edit ticket fields (same PATCH as the UI). description REPLACES the whole text; to add a
+    note (a yes from Pepe, a new fact) use append_description, which appends it on a new line
+    (#1435; never both at once). The previous title, description and criteria are kept: ticket_history
+    returns them in «edits». verification_level (#414): self | peer |
     auto | external; anyone may raise it, only the household owner lowers it to self; not on
     closed, recurring or agentic tasks. Temporal fields (T0.3):
     scheduled_at 'YYYY-MM-DDTHH:MM', duration_min, all_day 0|1, preferred_time
@@ -535,7 +539,8 @@ def update_ticket(
 
 @mcp.tool()
 def ticket_history(ticket_id: int) -> dict:
-    """Full append-only timeline of the ticket."""
+    """Full append-only timeline of the ticket: «history» (status changes and notes) and «edits»
+    (#1435: field, antes, despues, changed_by, changed_at of every edit of title, description or criteria)."""
     return _call("GET", f"/api/tickets/{ticket_id}/history")
 
 

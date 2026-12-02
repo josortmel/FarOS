@@ -2,6 +2,15 @@
 
 Notable changes to FarOS. Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 
+## 3.3.58 — 2026-12-02
+
+### Added
+- **An edit keeps what was there before.** Editing a task's title, description or criteria now stores the previous and the new text (who and when) in a new table; the task's history returns them as «edits» (service, API and MCP). Saving the same text leaves no entry. Before, the history only said «edited: description», and a description written over by mistake could only be recovered from the daily backup. Schema 20 (the upgrade makes its own backup first).
+- **update_ticket can append instead of replace.** `append_description` adds a note at the end of the description on a new line; it cannot be combined with `description`, and an empty one is refused.
+
+### Fixed
+- **A page with several dates is not dated by the first one.** When a page declares no date of its own and its only `<time>` tags belong to «keep reading» links with different dates, the URL check no longer takes the first of them as the page's date (by Prima, #1430's follow-up).
+
 ## 3.3.57 — 2026-12-01
 
 ### Fixed

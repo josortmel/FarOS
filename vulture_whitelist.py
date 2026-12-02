@@ -22,4 +22,5 @@ accessible  # harness/model_discovery.py Model
 # (update_ticket, create_job, update_job en faros/mcp_server.py): vulture no ve locals().
 next_due_override
 verify_level
+append_description  # #1435, update_ticket: añade al final de la descripción
 strict_mcp
