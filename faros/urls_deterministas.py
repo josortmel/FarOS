@@ -211,8 +211,18 @@ FECHA_PAGINA = [
 
 
 def fecha_de_pagina(cuerpo):
-    """Primera fecha AAAA-MM-DD que la página declara como de publicación, o None."""
+    """Primera fecha AAAA-MM-DD que la página declara como de publicación, o None.
+
+    Un <time> solo fecha la página si todos los <time> dicen el mismo día: con fechas distintas suelen ser las
+    entradas relacionadas («Keep reading» de OpenAI, 1-dic-2026), y la fecha del artículo no se puede saber.
+    """
     for pat in FECHA_PAGINA:
+        if pat.startswith("<time"):
+            dias = {
+                d.group(0) for t in re.findall(pat, cuerpo, re.I) if (d := re.search(r"\d{4}[-/]\d{2}[-/]\d{2}", t))
+            }
+            if len(dias) > 1:
+                return None
         m = re.search(pat, cuerpo, re.I)
         if m:
             f = re.search(r"(\d{4})[-/](\d{2})[-/](\d{2})", m.group(1))

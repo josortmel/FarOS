@@ -150,4 +150,4 @@ def test_v19_no_toca_la_huella_si_el_criterio_cambio_de_verdad(conn):
 
 
 def test_esquema_19():
-    assert db.SCHEMA_VERSION == 19
+    assert db.SCHEMA_VERSION >= 19  # la v20 (#1435) vino después

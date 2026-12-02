@@ -1525,6 +1525,20 @@ def update_ticket(conn, agent, ticket_id, **fields) -> dict:
     findings, no reescriben tareas."""
     t = _get(conn, ticket_id)
     _validate_agent(agent, family_only=bool(t["workflow_id"]))
+    if "append_description" in fields:
+        # #1435: añadir al final en vez de sustituir (el 27-nov se pisó una descripción entera al
+        # apuntar un sí de Pepe). No se mezcla con description: o se reescribe o se añade.
+        extra = fields.pop("append_description")
+        if "description" in fields:
+            raise TicketError(
+                "description y append_description a la vez: o se reescribe o se añade",
+                field="append_description",
+                code="ticket.append_and_replace",
+            )
+        if not (extra or "").strip():
+            raise TicketError("append_description vacío", field="append_description", code="ticket.append_empty")
+        vieja = t["description"] or ""
+        fields["description"] = f"{vieja}\n{extra}" if vieja.strip() else extra
     unknown = set(fields) - UPDATABLE_FIELDS
     if unknown:
         raise TicketError(f"campos no editables: {sorted(unknown)}")
@@ -1566,8 +1580,21 @@ def update_ticket(conn, agent, ticket_id, **fields) -> dict:
             (fresh["title"], fresh["description"], ticket_id),
         )
     _append_history(conn, ticket_id, t["status"], t["status"], agent, f"editado: {', '.join(sorted(fields))}")
+    ahora = datetime.now().isoformat(timespec="seconds")
+    for campo in EDITS_KEPT & set(fields):
+        if fields[campo] != t[campo]:
+            conn.execute(
+                "INSERT INTO ticket_edits (ticket_id, field, antes, despues, changed_by, changed_at)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (ticket_id, campo, t[campo], fields[campo], agent, ahora),
+            )
     conn.commit()
     return _as_dict(conn, _get(conn, ticket_id))
+
+
+# #1435: los campos de texto cuyo valor de antes se guarda al editarlos (el resto ya se ve en el propio
+# ticket o en ticket_history).
+EDITS_KEPT = {"title", "description", "verify_criteria"}
 
 
 def ticket_history(conn, ticket_id) -> dict:
@@ -1577,7 +1604,11 @@ def ticket_history(conn, ticket_id) -> dict:
         " FROM ticket_history WHERE ticket_id=? ORDER BY id",
         (ticket_id,),
     ).fetchall()
-    return {"ticket": _as_dict(conn, t), "history": [dict(r) for r in rows]}
+    edits = conn.execute(
+        "SELECT field, antes, despues, changed_by, changed_at FROM ticket_edits WHERE ticket_id=? ORDER BY id",
+        (ticket_id,),
+    ).fetchall()
+    return {"ticket": _as_dict(conn, t), "history": [dict(r) for r in rows], "edits": [dict(e) for e in edits]}
 
 
 def board(conn, project_id=None, view="all") -> dict:
