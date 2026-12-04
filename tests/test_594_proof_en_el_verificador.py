@@ -100,7 +100,11 @@ def test_693_declarar_la_propia_rama_no_llega_a_pass(casa, monkeypatch):
         return {"verdict": "pass", "reason": "todo bien"}
 
     monkeypatch.setattr(verifier, "_judge", juez)
-    monkeypatch.setattr(verifier, "_external_key", lambda conn: "")
+
+    async def sin_clave(conn):  # #1482: _external_key es async (la pregunta del saldo va en un hilo)
+        return ""
+
+    monkeypatch.setattr(verifier, "_external_key", sin_clave)
     res = asyncio.run(verifier.sweep(c))
     assert [u["ticket_id"] for u in res["uncertain"]] == [t["id"]] and not res["verified"]
     assert "no fusionado" in res["uncertain"][0]["reason"]

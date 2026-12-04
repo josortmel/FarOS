@@ -1044,8 +1044,9 @@ def dispatchable_tickets(workflow_id: int) -> list | dict:
 
 @mcp.tool()
 def add_dep(agent: str, ticket_id: int, depends_on: int) -> dict:
-    """Add a dependency between two tasks of the same workflow. Owner and agents only;
-    refuses cycles and tasks already under way."""
+    """Add a dependency between two tasks of the same workflow, or between two manual tasks (#1217: a macro task
+    linked to what it waits for). Owner and agents only; refuses cycles. In a workflow it refuses tasks already under
+    way; between manual tasks it is informative (shown in the ticket, does not block start)."""
     return _call("POST", f"/api/tickets/{ticket_id}/deps", json={"agent": agent, "depends_on": depends_on})
 
 

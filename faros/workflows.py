@@ -13,6 +13,7 @@ from datetime import datetime
 from . import service
 from .service import (
     AGENTS,
+    CLOSED_STATUSES,
     HOUSE_OWNER,
     TicketError,
     _append_history,
@@ -280,9 +281,15 @@ def add_dep(conn, agent, ticket_id, depends_on) -> dict:
     d = _get(conn, depends_on)
     if ticket_id == depends_on:
         raise TicketError("una tarea no puede depender de sí misma")
-    if t["workflow_id"] is None or t["workflow_id"] != d["workflow_id"]:
-        raise TicketError("las dependencias son entre tareas del MISMO workflow")
-    if t["status"] not in {"accepted", "blocked", "proposed"}:
+    # #1217: dos tareas manuales (sin workflow) también pueden esperar una a otra; es la macrotarea «enlazada a sus
+    # dependencias» del método de la casa. Un workflow sigue sin mezclarse con nada de fuera.
+    manuales = t["workflow_id"] is None and d["workflow_id"] is None
+    if not manuales and (t["workflow_id"] is None or t["workflow_id"] != d["workflow_id"]):
+        raise TicketError("las dependencias son entre tareas del MISMO workflow, o entre dos tareas manuales")
+    if manuales and (t["status"] == "done" or t["status"] in CLOSED_STATUSES):
+        # En marcha sí (la macro que ya se trabaja); terminada o cerrada, no tiene a qué esperar. Quitar, siempre.
+        raise TicketError(f"solo se añaden dependencias a una tarea abierta (esta está {t['status']!r})")
+    if not manuales and t["status"] not in {"accepted", "blocked", "proposed"}:
         # Review Prima F5: añadir dep a una tarea ya en marcha crea inconsistencia
         raise TicketError(
             f"no se añaden dependencias a una tarea en {t['status']!r}"

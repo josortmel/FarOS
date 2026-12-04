@@ -37,12 +37,16 @@ SEED: dict[str, tuple[str, str, str, str]] = {
     "claude-opus-4-6[1m]": ("opus", "Opus 4.6 · 1M contexto", "high", "contexto largo"),
     "claude-sonnet-5-5": ("sonnet", "Sonnet 5.5", "mid", "el sonnet actual (alias sonnet)"),
     "claude-sonnet-5": ("sonnet", "Sonnet 5", "mid", ""),
-    "claude-sonnet-4-6": ("sonnet", "Sonnet 4.6", "mid", "más barato y sensible; pendiente de sonda"),
     "claude-haiku-5-5": ("haiku", "Haiku 5.5", "cheap", "el haiku actual (alias haiku)"),
     "claude-haiku-4-5-20251001": ("haiku", "Haiku 4.5", "cheap", ""),
     "claude-fable-5-2": ("fable", "Fable 5.2", "max", "el Fable actual según Anthropic; candidato hasta la sonda"),
     "claude-fable-5-1": ("fable", "Fable 5.1", "max", "alias fable"),
     "claude-fable-5": ("fable", "Fable 5", "max", ""),
+}
+# #1473: los que Anthropic retira. Fuera del catálogo y rechazados aunque tengan forma válida: sin esto,
+# is_acceptable los dejaba pasar por la forma «claude-<x>» y el job fallaría al correr, no al guardarlo.
+RETIRED: dict[str, str] = {
+    "claude-sonnet-4-6": "8-dic-2026",
 }
 # Medido el 4-sep: aceptados con inferencia real. Lo que no está aquí y sí en SEED
 # queda validated=None (candidato) hasta la sonda del refresco.
@@ -154,6 +158,8 @@ def grouped(entries: list[CatalogEntry]) -> list[dict]:
 def is_acceptable(model: str, entries: list[CatalogEntry]) -> tuple[bool, str]:
     """(ok, motivo). Acepta alias, IDs del catálogo no rechazados y la forma
     claude-<x>[1m] (deja pasar un ID nuevo de Anthropic sin esperar al refresco)."""
+    if model in RETIRED:
+        return False, f"{model!r} está retirado por Anthropic desde el {RETIRED[model]}: elige otro modelo"
     by_id = {e.id: e for e in entries}
     e = by_id.get(model)
     if e is not None:

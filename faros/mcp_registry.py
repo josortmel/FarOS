@@ -139,7 +139,7 @@ def list_servers(conn, q: str | None = None, enabled_only: bool = False) -> list
 def create(conn, agent: str, fields: dict) -> dict:
     from .service import _validate_agent
 
-    _validate_agent(agent)
+    _validate_agent(agent, family_only=True)  # #1217: el registro lo heredan los jobs; solo la familia
     if "name" not in fields:
         raise TicketError("name obligatorio")
     v = _validate({"transport": "stdio", "args": [], "env": {}, "headers": {}, **fields})
@@ -157,7 +157,7 @@ def create(conn, agent: str, fields: dict) -> dict:
 def update(conn, agent: str, server_id: int, fields: dict) -> dict:
     from .service import _validate_agent
 
-    _validate_agent(agent)
+    _validate_agent(agent, family_only=True)  # #1217: el registro lo heredan los jobs; solo la familia
     existing = get(conn, server_id, reveal=True)
     v = _validate(fields, existing)
     if "name" in v and v["name"] != existing["name"]:
@@ -175,7 +175,7 @@ def update(conn, agent: str, server_id: int, fields: dict) -> dict:
 def delete(conn, agent: str, server_id: int) -> dict:
     from .service import _validate_agent
 
-    _validate_agent(agent)
+    _validate_agent(agent, family_only=True)  # #1217: el registro lo heredan los jobs; solo la familia
     d = get(conn, server_id)
     used = [j["name"] for j in _jobs_using(conn, d["name"])]
     if used:
@@ -205,7 +205,7 @@ def import_local(conn, agent: str, path: Path | None = None) -> dict:
     (editado a mano) no se pisa. Devuelve {imported, updated, skipped, names}."""
     from .service import _validate_agent
 
-    _validate_agent(agent)
+    _validate_agent(agent, family_only=True)  # #1217: el registro lo heredan los jobs; solo la familia
     p = Path(path) if path else CLAUDE_JSON
     try:
         data = json.loads(p.read_text(encoding="utf-8"))

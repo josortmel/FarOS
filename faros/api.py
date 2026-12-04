@@ -579,7 +579,9 @@ def create_app(conn, bus: EventBus | None = None, biblioteca=None) -> FastAPI:
         if not hasattr(adapter, "probe_ids"):
             raise s.TicketError(f"el harness {name!r} no admite sonda de modelos")
         agent = (body or {}).get("agent") or "system"
-        ids = adapter.probe_ids()
+        # #1482: en un hilo. Con la caché de modelos vencida, probe_ids() lanza `claude --help` (timeout 30) y, dentro
+        # del async def, paraba el daemon entero (lo encontró Fiel en su banco; el barrido #1266 lo dio por bueno a ojo).
+        ids = await asyncio.to_thread(adapter.probe_ids)
 
         def _save(result):
             st.patch(conn, agent if agent in s.AGENTS else s.HOUSE_OWNER, {"model_catalog": result})

@@ -156,6 +156,34 @@ def test_add_dep_rejects_cycle_and_cross_workflow(conn):
         w.add_dep(conn, "alice", t1, t1)
 
 
+def test_add_dep_entre_tareas_manuales_1217(conn):
+    """#1217 (FarOS operable por Pepe, punto «dependencias»): las tareas manuales, que son casi todas las de casa,
+    también pueden esperar unas a otras (la macrotarea «enlazada a sus dependencias»). Entre un workflow y una manual
+    sigue sin poderse (test de arriba). En una manual la dependencia se ve en la ficha y no bloquea el arranque, como
+    ya hacía start_ticket, y se puede poner aunque la tarea esté en marcha (la regla de «solo antes de empezar» es de la
+    coherencia de un workflow, F5 de Prima)."""
+    a = s.propose_ticket(conn, "owner", "macro: montar la cosa")["ticket"]
+    b = s.propose_ticket(conn, "owner", "antes: decidir el stack")["ticket"]
+    s.accept_ticket(conn, "owner", a["id"])
+    s.start_ticket(conn, "owner", a["id"])  # la macro ya está en marcha
+    w.add_dep(conn, "owner", a["id"], b["id"])
+    ficha = w.deps_of(conn, a["id"])
+    assert [d["id"] for d in ficha["deps"]] == [b["id"]]
+    assert [d["id"] for d in w.deps_of(conn, b["id"])["blocks"]] == [a["id"]]
+    with pytest.raises(TicketError, match="ciclo"):
+        w.add_dep(conn, "owner", b["id"], a["id"])
+    w.remove_dep(conn, "owner", a["id"], b["id"])
+    assert w.deps_of(conn, a["id"])["deps"] == []
+    # Una manual ya terminada o cerrada no gana dependencias nuevas (pregunta de Lienzo, 3-dic); quitar, siempre.
+    w.add_dep(conn, "owner", a["id"], b["id"])
+    s.complete_ticket(conn, "owner", a["id"], "command_output", "hecho")
+    c = s.propose_ticket(conn, "owner", "otra")["ticket"]
+    with pytest.raises(TicketError, match="abierta"):
+        w.add_dep(conn, "owner", a["id"], c["id"])
+    w.remove_dep(conn, "owner", a["id"], b["id"])
+    assert w.deps_of(conn, a["id"])["deps"] == []
+
+
 # ------------------------------------------------------------ findings
 
 

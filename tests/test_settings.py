@@ -56,6 +56,16 @@ def test_validation_errors(conn):
         settings.patch(conn, "code", {"verifier_model": "haiku"})
 
 
+def test_modelo_del_juez_se_valida_como_el_de_un_job_1217(conn):
+    """#1217 (punto 7, el juez desde la app): un modelo con una errata dejaba al juez fallando en cada corrida sin que
+    nadie lo viera. Se valida con el mismo catálogo que el modelo de un job; vacío sigue siendo «el de por defecto»."""
+    with pytest.raises(TicketError, match="modelo desconocido"):
+        settings.patch(conn, "owner", {"verifier_model": "haikuu"})
+    assert settings.get_all(conn)["verifier_model"] == "haiku"  # no se escribió
+    for bueno in ("sonnet", "claude-opus-5-5", "claude-haiku-5-5", ""):
+        settings.patch(conn, "owner", {"verifier_model": bueno})
+
+
 def test_today_window_merges_partial(conn):
     out = settings.patch(conn, "owner", {"today_window": {"in_progress": False}})
     assert out["today_window"] == {"overdue": True, "due_today": True, "in_progress": False}

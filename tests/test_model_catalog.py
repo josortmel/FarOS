@@ -27,7 +27,10 @@ def test_seed_has_families_and_measured_flags():
     }
     assert all(by[i].validated is True for i in ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"))
     assert by["claude-opus-4-6"].validated is True and by["claude-opus-4-6"].source == "measured"
-    assert by["claude-sonnet-4-6"].validated is None and by["claude-sonnet-4-6"].source == "seed"
+    # #1473: Anthropic retira Sonnet 4.6 el 8-dic-2026: fuera del catálogo y rechazado aunque tenga forma válida
+    assert "claude-sonnet-4-6" not in by
+    ok, why = mc.is_acceptable("claude-sonnet-4-6", entries)
+    assert not ok and "retirado" in why
     # #1101: el Fable actual (docs de Anthropic, 10-nov) se ofrece por su nombre, sin medir todavía
     assert by["claude-fable-5-2"].family == "fable" and by["claude-fable-5-2"].validated is None
     g = mc.grouped(entries)
@@ -51,12 +54,12 @@ def test_merge_cache_marks_rejected_and_adds_unknown():
 
 def test_is_acceptable():
     entries = mc.merge_cache(
-        mc.seed_entries(["opus"]), {"at": "x", "models": {"claude-sonnet-4-6": {"validated": False}}}
+        mc.seed_entries(["opus"]), {"at": "x", "models": {"claude-haiku-4-5-20251001": {"validated": False}}}
     )
     assert mc.is_acceptable("opus", entries)[0]
     assert mc.is_acceptable("claude-opus-4-6", entries)[0]
     assert mc.is_acceptable("claude-nuevo-9", entries) == (True, "forma válida, sin sondar")
-    ok, why = mc.is_acceptable("claude-sonnet-4-6", entries)
+    ok, why = mc.is_acceptable("claude-haiku-4-5-20251001", entries)
     assert not ok and "rechazó" in why
     ok, why = mc.is_acceptable("gpt-5", entries)
     assert not ok and "desconocido" in why and "claude-opus-4-6" in why
@@ -73,12 +76,12 @@ def test_job_model_validated_against_catalog(conn):
         {
             "model_catalog": {
                 "at": "2026-09-04T12:00",
-                "models": {"claude-sonnet-4-6": {"validated": False, "validated_at": "2026-09-04T12:00"}},
+                "models": {"claude-haiku-4-5-20251001": {"validated": False, "validated_at": "2026-09-04T12:00"}},
             }
         },
     )
     with pytest.raises(TicketError, match="rechazó"):
-        jm.update_job(conn, "alice", j["id"], model="claude-sonnet-4-6")
+        jm.update_job(conn, "alice", j["id"], model="claude-haiku-4-5-20251001")
     # opencode no pasa por el catálogo de claude
     jm.create_job(conn, "alice", "ds", "x", harness_name="opencode", model="deepseek/deepseek-v4-pro")
 
