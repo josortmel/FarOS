@@ -158,7 +158,7 @@ python -m faros.daemon           # http://127.0.0.1:8756
 cd app && npm install && npm start
 ```
 
-Tests — 1246, sin claves de API:
+Tests — 1248, sin claves de API:
 
 ```
 pip install -e ".[dev]"

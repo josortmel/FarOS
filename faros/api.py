@@ -587,7 +587,13 @@ def create_app(conn, bus: EventBus | None = None, biblioteca=None) -> FastAPI:
             st.patch(conn, agent if agent in s.AGENTS else s.HOUSE_OWNER, {"model_catalog": result})
             adapter.list_models(refresh=True, settings=st.get_all(conn))
 
-        started = mc.refresh_async(adapter.exe, ids, lambda exe, m: adapter.probe(m), _save)
+        # #1496: el resultado llega desde el hilo de la sonda, y la conexión solo se puede usar en el hilo que la creó
+        # (el del bucle de eventos). Antes _save corría en ese hilo, SQLite lo rechazaba y el refresco nunca se guardaba
+        # (daemon_stderr.log, desde el 6-sep). Ahora el hilo se lo entrega al bucle, que lo guarda como cualquier ruta.
+        loop = asyncio.get_running_loop()
+        started = mc.refresh_async(
+            adapter.exe, ids, lambda exe, m: adapter.probe(m), lambda result: loop.call_soon_threadsafe(_save, result)
+        )
         return {"started": started, "ids": ids, "probe": mc.refresh_state()}
 
     # ------------------------------------------------------------ proyectos
