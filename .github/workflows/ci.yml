@@ -15,7 +15,10 @@ permissions:
 
 jobs:
     check:
-        runs-on: windows-latest
+        # Fixed runner image, never -latest: a new GitHub image must not turn CI red
+        # on its own. FarOS is used on Windows, so the suite runs on Windows. Bump it
+        # on purpose, in its own change.
+        runs-on: windows-2025
         strategy:
             fail-fast: false
             matrix:

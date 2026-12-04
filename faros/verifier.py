@@ -358,14 +358,16 @@ def _hay_saldo(key: str) -> bool:
     return not credentials._sin_saldo_deepseek({"Authorization": f"Bearer {key}"})
 
 
-def _external_key(conn) -> str:
+async def _external_key(conn) -> str:
     """La clave de DeepSeek si se puede usar: vacía si no hay clave o la cuenta no tiene saldo
-    (se mira una vez por barrido: _saldo guarda la respuesta por clave)."""
+    (se mira una vez por barrido: _saldo guarda la respuesta por clave).
+    #1482: la pregunta del saldo (un httpx.get síncrono, timeout 10) va en un hilo; dentro de sweep() paraba el
+    daemon entero. La clave se lee aquí, en el hilo del bucle, porque la conexión a la base no se comparte."""
     from . import settings
 
     key = settings.get(conn, "deepseek_api_key") or ""
     if key and key not in _saldo:
-        _saldo[key] = _hay_saldo(key)
+        _saldo[key] = await asyncio.to_thread(_hay_saldo, key)
     return key if key and _saldo[key] else ""
 
 
@@ -469,7 +471,7 @@ async def sweep_runs(conn, emit=None) -> dict:
                 ficheros = [run["output_path"], *ficheros]
                 dirs = dirs or [str(Path(run["output_path"]).parent)]
             verdict = await _judge(prompt, model=model, read_dirs=dirs, read_files=ficheros or None)
-            if verdict["verdict"] == "uncertain" and _external_key(conn):
+            if verdict["verdict"] == "uncertain" and await _external_key(conn):
                 # #465: el incierto de Haiku sube a DeepSeek ×3; sin mayoría, sigue incierto.
                 ext = await _mayoria_externa(conn, prompt, dirs, ficheros or None)
                 verdict = {
@@ -546,7 +548,7 @@ async def sweep(conn, emit=None) -> dict:
             if comprobado is not None:
                 prompt += _seccion_prueba(comprobado)
             if external:
-                if not _external_key(conn):
+                if not await _external_key(conn):
                     raise RuntimeError(
                         "verificación externa sin clave de DeepSeek o sin saldo"
                         " (Ajustes › Claves): la tarea sigue hecha sin juzgar"
@@ -555,7 +557,7 @@ async def sweep(conn, emit=None) -> dict:
                 provenance = EXTERNAL_PROVENANCE if verdict["majority"] else None
             else:
                 verdict = await _judge(prompt, model=model, read_dirs=dirs, read_files=ficheros)
-                if verdict["verdict"] == "uncertain" and _external_key(conn):
+                if verdict["verdict"] == "uncertain" and await _external_key(conn):
                     # #465: el incierto de Haiku sube a DeepSeek ×3 antes de pararse en una persona.
                     ext = await _mayoria_externa(conn, prompt, dirs, ficheros)
                     verdict = {

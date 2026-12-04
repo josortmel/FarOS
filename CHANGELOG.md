@@ -2,6 +2,20 @@
 
 Notable changes to FarOS. Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 
+## 3.3.59 — 2026-12-04
+
+### Added
+- **Manual tasks can depend on each other.** Two tasks outside a workflow can now be linked with a dependency (service, API, MCP and the task panel). For manual tasks it is informative: it does not stop the task from starting, it can be added while the task is in progress but not to a finished or closed one, and it can always be removed. A dependency between a workflow task and a manual one is still refused. In the task panel the dependencies block now shows on every task; on a manual one, a line says it only informs, and the candidates are the open manual tasks (by Lienzo, #1478).
+
+### Changed
+- **Claude Sonnet 4.6 is retired.** Anthropic retires it on 8-Dec-2026, so it is out of the model catalog and a job or a setting that names it is refused with a message that says it is retired and since when. Taking it out of the catalog was not enough on its own: any `claude-<x>` name was accepted by its shape and the job would only have failed when it ran.
+- **The verifier model is checked against the model catalog** when the settings are saved, like the model of a job. A typo used to leave the judge failing without a warning. Empty still means the default.
+- **Only the household can change the MCP registry** (create, edit, delete and import servers), since every job inherits it.
+- **CI runs the suite on a pinned Windows image** (`windows-2025`) instead of `windows-latest`, and `docs/CI.md` describes what CI checks and why.
+
+### Fixed
+- **Two requests no longer freeze the daemon.** Refreshing a harness's model list could run `claude --help` (up to 30 s) inside the request handler, and the verifier's sweep asked for the DeepSeek balance (up to 10 s) the same way; while they waited, the whole daemon stopped answering. Both now run in a worker thread.
+
 ## 3.3.58 — 2026-12-02
 
 ### Added

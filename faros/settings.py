@@ -180,6 +180,15 @@ def patch(conn, agent: str, changes: dict, probados: dict | None = None) -> dict
             if spec["secret"] and value == MASK:
                 continue
             clean = _validate(key, value)
+            if key == "verifier_model" and clean:
+                # #1217 (el juez desde la app): una errata dejaba al juez fallando en cada corrida sin que nadie lo
+                # viera. El mismo catálogo que el modelo de un job (jobs.py); vacío = el de la variable o el de serie.
+                from .harness import model_catalog as _mc
+
+                entries = _mc.merge_cache(_mc.seed_entries(list(_mc.ALIASES)), get(conn, "model_catalog"))
+                ok, why = _mc.is_acceptable(clean, entries)
+                if not ok:
+                    raise TicketError(f"verifier_model: {why}")
             if key in usos:
                 # #460: las claves con uso viven en la lista de Claves; esto escribe en la
                 # marcada «en uso» (con la misma prueba que la pantalla) y abajo se copia aquí.

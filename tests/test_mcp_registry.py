@@ -152,3 +152,18 @@ def test_backup_scrubs_mcp_env(conn, tmp_path):
     env = bk.execute("SELECT env FROM mcp_servers WHERE name='gmail'").fetchone()[0]
     bk.close()
     assert json.loads(env) == {"T": ""}
+
+
+def test_solo_la_familia_toca_el_registro_1217(conn, tmp_path):
+    """#1217 (3-dic, con el sí de Prima y de Lienzo): el registro de MCP lo heredan los jobs, así que crear, editar,
+    borrar e importar es solo de la familia, como los ajustes. Un agente de workflow (code) no puede."""
+    s = reg.create(conn, "alice", {"name": "fs", "command": "npx", "args": ["fs"]})
+    with pytest.raises(TicketError, match="permiso"):
+        reg.create(conn, "code", {"name": "otro", "command": "npx"})
+    with pytest.raises(TicketError, match="permiso"):
+        reg.update(conn, "code", s["id"], {"command": "malo"})
+    with pytest.raises(TicketError, match="permiso"):
+        reg.delete(conn, "code", s["id"])
+    with pytest.raises(TicketError, match="permiso"):
+        reg.import_local(conn, "code", tmp_path / "no_existe.json")
+    assert reg.get(conn, s["id"])["command"] == "npx"

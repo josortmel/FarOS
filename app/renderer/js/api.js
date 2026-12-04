@@ -133,6 +133,8 @@ const live = {
   createTicket: (t) => http('/api/tickets', { method: 'POST', body: JSON.stringify(t) }),
   patchTicket: (id, t) => http(`/api/tickets/${id}`, { method: 'PATCH', body: JSON.stringify(t) }),
   ticket: (id) => http(`/api/tickets/${id}`),
+  /* #1478: las tareas de un tipo (kind=manual), abiertas por defecto: candidatas de «Dependencias» en una manual */
+  tickets: (kind) => http(`/api/tickets${kind ? `?kind=${encodeURIComponent(kind)}` : ''}`),
   /* #1349: dependencias de una tarea de workflow. Añadir {agent, depends_on}; quitar lleva el agente en la query */
   addDep: (id, b) => http(`/api/tickets/${id}/deps`, { method: 'POST', body: JSON.stringify(b) }),
   removeDep: (id, dependsOn, agent) =>
@@ -808,7 +810,8 @@ function makeMock() {
     async history(id) {
       return db.history.get(Number(id)) ?? [];
     },
-    /* #1349: mismas comprobaciones y MISMOS textos que faros/workflows.py add_dep (400), en el mismo orden */
+    /* #1349 y #1478: mismas comprobaciones y MISMOS textos que faros/workflows.py add_dep (400), en el mismo orden.
+       Dos manuales (sin workflow) también: entonces se puede añadir con la tarea abierta, en marcha incluida. */
     async addDep(id, { agent, depends_on }) {
       await this._wf();
       id = Number(id);
@@ -816,12 +819,20 @@ function makeMock() {
       if (!agent) return reject400('falta agent', 'request.agent_required', 'agent');
       const a = wfTicketAny(id);
       const b = wfTicketAny(depends_on);
-      if (!a && !db.tickets.get(id)) return Promise.reject(new ApiError(404, { reason: 'El ticket no existe.' }));
+      const noExiste = () => Promise.reject(new ApiError(404, { reason: 'El ticket no existe.' }));
+      if (!a && !db.tickets.get(id)) return noExiste();
+      if (!b && !db.tickets.get(depends_on)) return noExiste();
       if (id === depends_on) return reject400('una tarea no puede depender de sí misma', 'dep.self');
-      if (!a || !b || a.wfId !== b.wfId)
-        return reject400('las dependencias son entre tareas del MISMO workflow', 'dep.workflow');
+      const manuales = !a && !b;
+      if (!manuales && (!a || !b || a.wfId !== b.wfId))
+        return reject400(
+          'las dependencias son entre tareas del MISMO workflow, o entre dos tareas manuales',
+          'dep.workflow',
+        );
       const estado = (db.tickets.get(id) ?? a.t).status;
-      if (!['accepted', 'blocked', 'proposed'].includes(estado))
+      if (manuales && !['proposed', 'accepted', 'in_progress', 'blocked'].includes(estado))
+        return reject400(`solo se añaden dependencias a una tarea abierta (esta está '${estado}')`, 'dep.status');
+      if (!manuales && !['accepted', 'blocked', 'proposed'].includes(estado))
         return reject400(
           `no se añaden dependencias a una tarea en '${estado}' — solo antes de empezar (accepted|blocked|proposed)`,
           'dep.status',
@@ -843,7 +854,16 @@ function makeMock() {
       demoDeps.get(id).add(depends_on);
       syncReady(id);
       emitChange('ticket.updated', { ticket_id: id });
-      return { ...a.t, ...depsOf(id) };
+      return { ...(a?.t ?? db.tickets.get(id)), ...depsOf(id) };
+    },
+    /* #1478: GET /api/tickets?kind=… — por defecto sin las verificadas, rechazadas ni caducadas, como el motor */
+    async tickets(kind) {
+      await this._wf();
+      const fuera = new Set(['verified', 'rejected', 'expired']);
+      return [...db.tickets.values()]
+        .filter((t) => !fuera.has(t.status))
+        .filter((t) => !kind || (t.kind ?? 'manual') === kind)
+        .map((t) => ({ ...t, workflow_id: wfTicketAny(t.id)?.wfId ?? null }));
     },
     async removeDep(id, dependsOn, agent) {
       await this._wf();

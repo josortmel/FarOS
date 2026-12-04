@@ -1039,6 +1039,11 @@
   "No: «{s}» ya espera a esta tarea, y se quedarían esperándose la una a la otra.": "No: «{s}» already waits for this task, and they would end up waiting for each other.",
   "No: esta tarea ya espera a «{s}», y se quedarían esperándose la una a la otra.": "No: this task already waits for «{s}», and they would end up waiting for each other.",
   "Solo entre tareas del mismo workflow.": "Only between tasks of the same workflow.",
+  "Solo entre tareas del mismo workflow, o entre dos tareas manuales.": "Only between tasks of the same workflow, or between two manual tasks.",
+  "Esta tarea está cerrada: solo se añaden dependencias a una tarea abierta.": "This task is closed: dependencies can only be added to an open task.",
+  "Está cerrada: solo se añaden dependencias a una tarea abierta.": "It's closed: dependencies can only be added to an open task.",
+  "Solo informa: no frena el arranque de ninguna tarea.": "For information only: it doesn't hold any task back from starting.",
+  "cerrada": "closed",
   "Esta tarea ya ha empezado: las dependencias se ponen antes.": "This task has already started: dependencies are set before.",
   "Una tarea no puede esperarse a sí misma.": "A task cannot wait for itself.",
   "No se ha podido guardar.": "Could not be saved."

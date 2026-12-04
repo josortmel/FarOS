@@ -1200,7 +1200,8 @@ textarea:focus-visible {
   margin-bottom: var(--sp-2);
 }
 .deps__empty,
-.deps__run {
+.deps__run,
+.deps__info {
   font-size: var(--text-small);
   color: var(--color-text-mute);
   margin: 0 0 var(--sp-2);

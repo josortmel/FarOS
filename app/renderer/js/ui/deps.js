@@ -1,5 +1,8 @@
 /* ============================================================
    deps.js — #1349: el bloque «Dependencias» de la ficha de una tarea de workflow.
+   #1478: y de una tarea MANUAL (sin workflow), que son casi todas las de Pepe. En una manual la
+   dependencia solo informa (no frena el arranque), se añade con la tarea abierta —en marcha
+   también— y las candidatas son las otras manuales abiertas, no las de un workflow.
    «Espera a» (deps) y «La esperan» (blocks): se ven, se añaden (búsqueda dentro del
    MISMO workflow) y se quitan (× sin confirmar: es reversible). El motor manda: si dice
    400, el bloque no se cierra y enseña una frase humana y debajo el texto crudo.
@@ -15,6 +18,8 @@ import { api } from '../api.js';
 const SE_PUEDE = ['proposed', 'accepted', 'blocked']; // estados en los que el motor deja añadir
 const HECHAS = ['verified', 'done'];
 const CERRADAS = ['verified', 'done', 'rejected', 'expired'];
+const ABIERTAS = ['proposed', 'accepted', 'in_progress', 'blocked']; // #1478: una manual admite añadir en estas
+const esManual = (e) => !e?.workflow_id;
 
 const quitaTildes = (s) => String(s).normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 /* el motor compone «[T1] Schema»; la clave ya va aparte */
@@ -29,7 +34,9 @@ export function depErrorSentence(raw, otra, grupo) {
     return grupo === 'blocks'
       ? `No: esta tarea ya espera a «${n}», y se quedarían esperándose la una a la otra.`
       : `No: «${n}» ya espera a esta tarea, y se quedarían esperándose la una a la otra.`;
-  if (/MISMO workflow/.test(r)) return 'Solo entre tareas del mismo workflow.';
+  if (/MISMO workflow/.test(r)) return 'Solo entre tareas del mismo workflow, o entre dos tareas manuales.';
+  if (/solo se añaden dependencias a una tarea abierta/.test(r))
+    return 'Esta tarea está cerrada: solo se añaden dependencias a una tarea abierta.';
   if (/no se añaden dependencias a una tarea en/.test(r))
     return 'Esta tarea ya ha empezado: las dependencias se ponen antes.';
   if (/no puede depender de sí misma/.test(r)) return 'Una tarea no puede esperarse a sí misma.';
@@ -41,10 +48,10 @@ const rawOf = (ex) => String(ex?.reason ?? ex?.message ?? ex);
 export function renderDepsSection(t, { me } = {}) {
   const s = document.createElement('section');
   s.className = 'panel__section deps';
-  s.hidden = !t.workflow_id; // sin workflow_id la ficha no lo enseña (se resuelve al pedir la tarea)
+  // #1478: el bloque sale en todas, de workflow y manuales
   let est = null; // { workflow_id, status, deps, blocks }
   let abierto = null; // 'deps' | 'blocks': el campo de búsqueda abierto
-  let lista = null; // tareas del workflow, cargadas la primera vez que se abre
+  let lista = null; // candidatas (las del workflow, o las manuales abiertas), cargadas la primera vez que se abre
   let q = '';
   let activo = 0;
   let error = null; // { why, raw }
@@ -87,7 +94,10 @@ export function renderDepsSection(t, { me } = {}) {
         const hay = quitaTildes(`${limpio(d)} ${d.plan_key ?? ''} ${d.id}`);
         return toks.every((k) => hay.includes(k));
       })
-      .map((d) => ({ ...d, bloqueada: grupo === 'blocks' && !SE_PUEDE.includes(d.status) }));
+      .map((d) => ({
+        ...d,
+        bloqueada: grupo === 'blocks' && !(esManual(est) ? ABIERTAS : SE_PUEDE).includes(d.status),
+      }));
   }
 
   function buscador(grupo) {
@@ -105,7 +115,7 @@ export function renderDepsSection(t, { me } = {}) {
             data-pick="${d.id}" aria-selected="${d.id === sel}"${d.bloqueada ? ' aria-disabled="true"' : ''}>
             <span class="dep__key" data-i18n-skip>${esc(clave(d))}</span>
             <span class="dep__title" data-i18n-skip>${esc(limpio(d))}</span>
-            <span class="dep__st">${d.bloqueada ? esc(tr('ya empezada')) : esc(STATUS_LABEL[d.status] ?? d.status)}</span>
+            <span class="dep__st">${d.bloqueada ? esc(tr(esManual(est) ? 'cerrada' : 'ya empezada')) : esc(STATUS_LABEL[d.status] ?? d.status)}</span>
           </li>`,
             )
             .join('')
@@ -122,9 +132,10 @@ export function renderDepsSection(t, { me } = {}) {
 
   function grupoHTML(grupo) {
     const filas = est[grupo] ?? [];
-    const enMarcha = grupo === 'deps' && !SE_PUEDE.includes(est.status);
+    const manual = esManual(est);
+    const enMarcha = grupo === 'deps' && !(manual ? ABIERTAS : SE_PUEDE).includes(est.status);
     const frena =
-      grupo === 'blocks' && !CERRADAS.includes(est.status)
+      !manual && grupo === 'blocks' && !CERRADAS.includes(est.status) // #1478: una manual no frena a nadie
         ? filas.filter((d) => !CERRADAS.includes(d.status)).length
         : 0;
     const titulo = grupo === 'deps' ? tr('Espera a') : frena ? tr(`La esperan · frena a ${frena}`) : tr('La esperan');
@@ -135,9 +146,11 @@ export function renderDepsSection(t, { me } = {}) {
       ${
         enMarcha
           ? `<p class="hint deps__run">${esc(
-              est.status === 'in_progress'
-                ? tr('Ya está en marcha: las dependencias se ponen antes de empezar.')
-                : tr('Ya está terminada o cerrada: las dependencias se ponen antes de empezar.'), // #1349: hecha, verificada, rechazada o caducada no está «en marcha»
+              manual
+                ? tr('Está cerrada: solo se añaden dependencias a una tarea abierta.')
+                : est.status === 'in_progress'
+                  ? tr('Ya está en marcha: las dependencias se ponen antes de empezar.')
+                  : tr('Ya está terminada o cerrada: las dependencias se ponen antes de empezar.'), // #1349: hecha, verificada, rechazada o caducada no está «en marcha»
             )}</p>`
           : ''
       }
@@ -151,10 +164,9 @@ export function renderDepsSection(t, { me } = {}) {
 
   function pintar() {
     if (!est) return;
-    s.hidden = !est.workflow_id;
-    if (s.hidden) return;
     const tenia = document.activeElement?.classList?.contains('dep-find__in');
     s.innerHTML = `<div class="panel__section-title">${esc(tr('Dependencias'))}</div>
+      ${esManual(est) ? `<p class="hint deps__info">${esc(tr('Solo informa: no frena el arranque de ninguna tarea.'))}</p>` : ''}
       ${
         error
           ? `<div class="bd__err deps__err" role="alert"><div class="bd__why">${esc(tr(error.why))}</div>
@@ -178,8 +190,14 @@ export function renderDepsSection(t, { me } = {}) {
     pintar();
     if (!lista) {
       try {
-        const wf = await api().workflow(est.workflow_id);
-        lista = [...Object.values(wf.tickets_by_phase ?? {}).flat(), ...(wf.stray_tickets ?? [])];
+        if (esManual(est)) {
+          // #1478 (Hilo): las manuales abiertas; fuera las de un workflow y las hechas
+          const ts = await api().tickets('manual');
+          lista = ts.filter((d) => !d.workflow_id && d.status !== 'done');
+        } else {
+          const wf = await api().workflow(est.workflow_id);
+          lista = [...Object.values(wf.tickets_by_phase ?? {}).flat(), ...(wf.stray_tickets ?? [])];
+        }
       } catch {
         lista = [];
       }
@@ -260,10 +278,7 @@ export function renderDepsSection(t, { me } = {}) {
     }
   });
 
-  /* esqueleto solo si ya se sabe que es de workflow (el daemon trae workflow_id); si no, oculto hasta saberlo */
-  if (t.workflow_id) {
-    s.innerHTML = esquema();
-  }
+  s.innerHTML = esquema(); // #1478: de workflow o manual, el bloque siempre sale
   recargar();
   return s;
 }

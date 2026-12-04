@@ -109,6 +109,8 @@ def test_el_worker_no_se_rinde_ante_un_bloqueo_largo_y_no_pierde_el_enlace(m, mo
     t = _ticket(m.conn, title="cierre con un bloqueo largo")
     assert L.al_cerrar(m.conn, t["id"], "file_path", " ".join(rutas), m.env) == 0  # va al worker
     vacia = L.esperar_pendientes()
+    # Si el worker no acaba en su plazo (máquina lenta), eso es lo que hay que leer, no «un enlace perdido» (4-dic).
+    assert vacia, "el worker no vació la cola a tiempo"
     enlazadas = m.conn.execute(
         "SELECT count(*) FROM library_links l JOIN library_items i ON i.id = l.item_id WHERE l.ticket_id=?", (t["id"],)
     ).fetchone()[0]
