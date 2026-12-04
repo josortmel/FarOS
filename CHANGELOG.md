@@ -2,6 +2,12 @@
 
 Notable changes to FarOS. Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 
+## 3.3.60 — 2026-12-04
+
+### Fixed
+- **A recurring task no longer shows twice on the same day.** When a recurring task was overdue (for example a break nobody marks as done), the calendar showed it twice on the first day of the range: once as the overdue card and once as the projected one. The household had 16 of these pairs a week. The day that holds the overdue card no longer gets its projected copy.
+- **Refreshing the model list is saved.** The refresh probed the models in a background thread and then tried to save the result with the daemon's database connection from that thread, which SQLite refuses; the result was lost every time. The thread now hands the result to the event loop, which saves it like any other request.
+
 ## 3.3.59 — 2026-12-04
 
 ### Added

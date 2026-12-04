@@ -59,6 +59,21 @@ def test_overdue_recurrente_appears_on_range_start(conn):
     assert mine[0]["overdue_since"] == "2020-01-08" and mine[0]["due_state"] == "overdue"
 
 
+def test_una_vencida_no_sale_dos_veces_el_mismo_dia(conn):
+    """#1485 (Pepe, 3-dic): las recurrentes vencidas salían en pareja en el primer día del rango, una tarjeta
+    llena (la vencida, overdue_since) y otra discontinua (la proyectada del mismo día). En la casa, 16 por semana."""
+    lunes = date.today() + timedelta(days=7 - date.today().weekday())  # el próximo lunes: no depende de hoy
+    diaria = _recurrente(conn, (lunes - timedelta(days=17)).isoformat() + "T10:00:00", 1, title="Descanso")
+    semanal = _recurrente(conn, (lunes - timedelta(days=21)).isoformat() + "T10:00:00", 7, title="Semanal sin ancla")
+    res = cal.occurrences(conn, lunes.isoformat(), (lunes + timedelta(days=6)).isoformat())
+    for t in (diaria, semanal):
+        fechas = _dates(res["items"], t["id"])
+        assert len(fechas) == len(set(fechas)), f"{t['title']}: {fechas}"
+        primera = [i for i in res["items"] if i["ticket_id"] == t["id"]][0]
+        assert primera["date"] == lunes.isoformat() and primera["ghost"] is False and primera.get("overdue_since")
+    assert len(_dates(res["items"], diaria["id"])) == 5  # de lunes a viernes, una por día
+
+
 def test_scheduled_and_due_items(conn):
     a = s.propose_ticket(
         conn, "owner", "Reunión", owner="owner", auto_accept=True, scheduled_at="2026-09-03T09:00", duration_min=60

@@ -197,7 +197,13 @@ def _recurrence_items(base: dict, t: dict, d_from: date, d_to: date) -> list[dic
     # (next_due_override), las previstas siguientes salen del ANCLA, no del día movido.
     anclada = t.get("weekday") is not None and cadence % 7 == 0 and t.get("next_due_override")
     natural = date.fromisoformat(service.next_due_date({**t, "next_due_override": None})) if anclada else None
+    # #1485: el día que ya lleva la vencida no lleva además su proyectada (salían en pareja, llena y discontinua).
+    con_vencida = {o["date"] for o in out}
     while day <= d_to and n < MAX_OCCURRENCES_PER_TICKET:
+        if day.isoformat() in con_vencida:
+            day = siguiente(day)
+            n += 1
+            continue
         out.append(
             {
                 **base,

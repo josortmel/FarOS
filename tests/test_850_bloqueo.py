@@ -6,6 +6,7 @@ import os
 import sqlite3
 import threading
 import time
+import types
 
 import pytest
 from test_850_ganchos import _run_con_ticket, _ticket, m  # noqa: F401
@@ -13,6 +14,17 @@ from test_850_library import _filas, _w, mundo  # noqa: F401
 
 from faros import db, jobs
 from faros import library as L
+
+
+def _pausas_cortas_solo_en_la_biblioteca(monkeypatch):
+    """Las esperas entre reintentos no importan en estos tests, pero `L.time` es el módulo time de TODO el proceso:
+    parchear `L.time.sleep` a nada hacía girar en vacío a cualquier hilo que espere (el bucle de esperar_pendientes,
+    los reintentos del worker, hilos de otros tests), y en el CI lento (4-dic, Python 3.14) el worker no acababa a
+    tiempo. Aquí solo la biblioteca ve un time cuyo sleep dura 1 ms como mucho."""
+    real = time.sleep
+    propio = types.SimpleNamespace(**{n: getattr(time, n) for n in dir(time) if not n.startswith("_")})
+    propio.sleep = lambda s: real(min(s, 0.001))
+    monkeypatch.setattr(L, "time", propio)
 
 
 @pytest.fixture(autouse=True)
@@ -104,7 +116,7 @@ def test_el_worker_no_se_rinde_ante_un_bloqueo_largo_y_no_pierde_el_enlace(m, mo
         return real(conn, ruta, *a, **k)
 
     monkeypatch.setattr(L, "_registrar", bloqueada_al_principio)
-    monkeypatch.setattr(L.time, "sleep", lambda s: None)  # las esperas entre intentos no importan aquí
+    _pausas_cortas_solo_en_la_biblioteca(monkeypatch)
     L.parar_worker()
     t = _ticket(m.conn, title="cierre con un bloqueo largo")
     assert L.al_cerrar(m.conn, t["id"], "file_path", " ".join(rutas), m.env) == 0  # va al worker
@@ -130,7 +142,7 @@ def test_en_linea_se_sigue_rindiendo_pronto(m, monkeypatch, caplog):
         raise L._Bloqueada()
 
     monkeypatch.setattr(L, "_registrar", siempre_bloqueada)
-    monkeypatch.setattr(L.time, "sleep", lambda s: None)
+    _pausas_cortas_solo_en_la_biblioteca(monkeypatch)
     with caplog.at_level(logging.WARNING):
         assert L.registrar(m.conn, ruta, None, "cierre", env=m.env) is None
     assert intentos["n"] == 4
