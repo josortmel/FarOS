@@ -1104,3 +1104,198 @@
     flex: 1 1 8rem;
   }
 }
+
+/* ============================================================
+   c3 · tareas que se repiten (#1515), móvil 390
+   La ficha de una que se repite sube desde abajo (hoja) con el
+   selector arriba, a todo lo ancho. En «de aquí en adelante» crece
+   a pantalla completa. «Nueva franja», a pantalla completa con las
+   etiquetas encima y los chips de 42 px.
+   ============================================================ */
+@media (max-width: 540px) {
+  .panel.is-repite {
+    top: auto;
+    bottom: 0;
+    max-height: 88dvh;
+    border-radius: 18px 18px 0 0;
+    transform: translateY(100%);
+    transition:
+      transform var(--t-med) var(--ease-out),
+      opacity var(--t-med) var(--ease-out),
+      max-height var(--t-med) var(--ease-out);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .panel.is-repite.is-open {
+    transform: none;
+  }
+  .panel.is-repite::before {
+    content: '';
+    display: block;
+    flex: none;
+    width: 40px;
+    height: 5px;
+    margin: 10px auto 0;
+    border-radius: 3px;
+    background: var(--color-rule-strong);
+  }
+  .panel.is-repite.is-serie {
+    top: env(safe-area-inset-top);
+    max-height: none;
+    border-radius: 0;
+  }
+  .panel.is-repite .panel__head {
+    border-bottom: 0;
+    padding-bottom: 0;
+  }
+  .panel.is-repite .panel__facts,
+  .panel.is-repite .panel__change {
+    display: none;
+  }
+  .panel.is-repite .ficha-rep {
+    padding-inline: var(--sp-4);
+  }
+  /* la hoja trae sus propios botones: la barra fija de la ficha normal no va encima */
+  body:has(.panel.is-repite.is-open) .mob-panelbar {
+    display: none;
+  }
+  .seg {
+    margin-inline: 0;
+  }
+  .seg button {
+    min-height: 44px;
+    font-size: 1rem;
+  }
+  .seg__long {
+    display: none;
+  }
+  .seg__short {
+    display: inline;
+  }
+  .ficha-rep .ff {
+    flex-wrap: wrap;
+  }
+  .ficha-rep__auto {
+    padding-left: 0; /* la etiqueta va encima: la línea, bajo el campo */
+  }
+  .ficha-rep .ff > label,
+  .ficha-rep .ff > .ff__label {
+    width: 100%;
+  }
+  .ficha-rep .in,
+  .nf .in {
+    font-size: 1rem; /* iOS no hace zoom */
+    min-height: 44px;
+  }
+  .ficha-rep .acts .btn,
+  .nf .acts .btn {
+    flex: 1 1 auto;
+    min-height: 48px;
+  }
+  .strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  /* la hora de antes, encima y pequeña: «antes 16:30»; las dos horas nuevas, en su fila */
+  .ficha-rep .hora {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+  }
+  .ficha-rep .in-was {
+    font-size: var(--text-small);
+    color: var(--color-text-mute);
+  }
+  .ficha-rep .in-was__pre {
+    display: inline;
+  }
+  .ficha-rep .in-was .was {
+    text-decoration: none;
+    font-family: var(--font-mono);
+  }
+
+  /* «Nueva franja» en la barra del calendario: en su propia línea, a la derecha; al lado de ‹ Hoy › y
+     de la fecha partía «Jueves, 10 de diciembre de 2026» en cuatro líneas */
+  .cal__bar:has(.cal__franja)::after {
+    content: '';
+    order: 2;
+    flex-basis: 100%; /* salto de línea: el botón baja a la suya */
+  }
+  .cal__franja {
+    order: 3;
+    margin-left: auto;
+    min-height: 44px;
+  }
+
+  /* «Nueva franja»: pantalla completa, etiquetas encima, chips de 42 px */
+  .modal.modal--franja {
+    width: 100%;
+    max-height: none;
+    min-height: 100dvh;
+    border-radius: 0;
+    padding: 0 0 calc(var(--sp-4) + env(safe-area-inset-bottom));
+  }
+  .nf__bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    padding: 18px 18px 10px;
+    border-bottom: 1px solid var(--color-rule);
+  }
+  .nf__bar b {
+    font-family: var(--font-display);
+    font-size: 1.125rem;
+    letter-spacing: -0.01em;
+  }
+  .nf__bar .link {
+    min-height: 44px;
+  }
+  .modal--franja .nf__kind,
+  .nf__cancel {
+    display: none;
+  }
+  .nf {
+    padding: 16px 18px;
+  }
+  .nf .ff {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 5px;
+  }
+  .nf .ff > label,
+  .nf .ff > .ff__label {
+    width: auto;
+  }
+  .nf .chip {
+    width: 42px;
+    height: 42px;
+    font-size: var(--text-body);
+  }
+  .nf .acts .btn--main {
+    width: 100%;
+    padding: 12px;
+    font-size: 1rem;
+  }
+  .modal .nf .chip input {
+    width: 100%;
+    height: 100%;
+  }
+  .modal .nf input.tog {
+    width: 44px; /* el interruptor no es una casilla: no hereda el 22 × 22 de las casillas del modal */
+    height: 26px;
+    border-radius: 13px;
+  }
+  .modal .nf input.tog::after {
+    top: 4px;
+    left: 4px;
+    width: 18px;
+    height: 18px;
+  }
+  .modal .nf input.tog:checked::after {
+    left: 22px;
+  }
+  .nf__long {
+    display: none;
+  }
+  .nf__short {
+    display: inline;
+  }
+}

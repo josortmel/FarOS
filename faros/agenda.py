@@ -6,22 +6,21 @@ librería estándar cuando mcp_server.py se lanza como script — medido 2-sep.)
 Proyecta en [from, to] (fechas ISO, inclusivas):
   - kind=scheduled: tareas con scheduled_at (hora + duración, o all_day)
   - kind=due:       tareas con due_at sin scheduled_at (banda "sin hora")
-  - kind=recurrence: recurrentes — la PRÓXIMA (real, ghost=false) y las siguientes
-                    proyectadas (ghost=true), respetando next_due_override (mueve
-                    solo la próxima) y preferred_time.
+  - kind=recurrence: recurrentes — #1512: una por FICHA del día (instancias), con su
+                    fecha, hora y dueño de ese día. Ya no se proyectan: las fichas existen
+                    4 semanas por delante, y la anulada no sale.
 NUNCA incluye jobs agénticos: decisión 4 del dueño, tienen su calendario en Agentes.
 Puro sobre la DB (solo lecturas). Carriles = agentes de la Casa.
 """
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date
 
-from . import service
-from .service import AGENTS, TicketError
+from . import instancias, service
+from .service import AGENTS, CLOSED_STATUSES, TicketError
 
 MAX_RANGE_DAYS = 400
-MAX_OCCURRENCES_PER_TICKET = 60
 
 
 def _parse_date(s: str, name: str) -> date:
@@ -70,9 +69,22 @@ def occurrences(conn, from_date, to_date, agent=None, project_id=None) -> dict:
         for t in service.list_tickets(conn, project_id=project_id, owner=agent, include_closed=True)
         if t.get("kind") == "manual"
     ]
+    if agent is not None:
+        # #1495: una tarea sin dueño (de quien la coja) va al carril de quien la creó; si no, no salía en ninguno
+        # (una consulta que trae solo esas: recorrer list_tickets entero subía el calendario de un agente de 31 a 110 ms)
+        sql = "SELECT * FROM tickets WHERE (owner IS NULL OR owner = '') AND created_by = ? AND kind = 'manual'"
+        args = [agent]
+        if project_id:
+            sql += " AND project_id = ?"
+            args.append(project_id)
+        tickets += service._batch_enrich(conn, conn.execute(sql, args).fetchall())
     items = []
     for t in tickets:
+        if t.get("cadence_days"):
+            continue  # #1512: una recurrente se ve por sus fichas (abajo), no por la plantilla
         base = _base(t)
+        if not t.get("owner"):
+            base.update(owner=t.get("created_by"), sin_dueno=True)  # #1494 y #1308 de Pepe no salían
         if t.get("closed_at"):
             # Hecha/verificada/rechazada: se ve el DIA en que se cerro (el trabajo del
             # dia incluye lo terminado), en gris y sin operar (el motor da 409 igual).
@@ -101,9 +113,7 @@ def occurrences(conn, from_date, to_date, agent=None, project_id=None) -> dict:
                     }
                 )
             continue
-        if t.get("cadence_days"):
-            items += _recurrence_items(base, t, d_from, d_to)
-        elif t.get("scheduled_at"):
+        if t.get("scheduled_at"):
             day = t["scheduled_at"][:10]
             if d_from.isoformat() <= day <= d_to.isoformat():
                 start = None if t.get("all_day") else t["scheduled_at"][11:16]
@@ -124,6 +134,7 @@ def occurrences(conn, from_date, to_date, agent=None, project_id=None) -> dict:
                 items.append(
                     {**base, "kind": "due", "date": day, "start": None, "end": None, "ghost": False, "occurrence_n": 0}
                 )
+    items += _ficha_items(conn, d_from, d_to, agent, project_id)
     items.sort(key=lambda x: (x["date"], x["start"] or "", x["ticket_id"]))
     from . import settings
 
@@ -136,94 +147,50 @@ def occurrences(conn, from_date, to_date, agent=None, project_id=None) -> dict:
     }
 
 
-def _recurrence_items(base: dict, t: dict, d_from: date, d_to: date) -> list[dict]:
-    cadence = int(t["cadence_days"])
-    next_due = date.fromisoformat(t["next_due"])  # override > last_done+cadencia > hoy
-    start = t.get("preferred_time")
-    end = _end_time(start, t.get("duration_min")) if start else None
+def _ficha_items(conn, d_from: date, d_to: date, agent=None, project_id=None) -> list[dict]:
+    """#1512: las fichas del rango con la MISMA FORMA de item que tenía una recurrente (el timbre y la app la
+    leen igual), más lo de la ficha: instance_id, estado, tocada, tipo y de dónde venía (hora y día de la
+    plantilla, para pintar «era 17:15» o «era del lunes 7»). El dueño y el carril son los de ESE día."""
     out = []
-
-    def siguiente(d: date) -> date:
-        d += timedelta(days=cadence)
-        return service.laborable(d) if cadence == 1 else d
-
-    # Vencida: la próxima real puede ser anterior al rango → se muestra el día
-    # de inicio del rango como vencida (no se pierde), sin duplicar.
-    day, n = next_due, 0
-    if day < d_from:
-        overdue = t.get("due_state") == "overdue"
-        # v3.2 (T1.1): una semanal anclada a un día (weekday) vencida se ve en SU
-        # día dentro del rango, como ocurrencia real, no apilada al inicio del rango.
-        anchored = t.get("weekday") is not None
-        if overdue and not anchored:
-            out.append(
-                {
-                    **base,
-                    "kind": "recurrence",
-                    "date": d_from.isoformat(),
-                    "start": start,
-                    "end": end,
-                    "ghost": False,
-                    "occurrence_n": 0,
-                    "overdue_since": next_due.isoformat(),
-                }
-            )
-        # las siguientes proyectadas parten de la próxima real, no del rango
-        while day < d_from and n < MAX_OCCURRENCES_PER_TICKET:
-            day = siguiente(day)
-            n += 1
-        if overdue and anchored:
-            # La vencida se ve en la PRIMERA ocurrencia de su día de la semana dentro del
-            # rango (paso 7, no el de cadencia): una quincenal vencida cuyo paso de 14 cae
-            # fuera de la semana vista desaparecía (finding de Prima, T4.1, 7-sep).
-            show = next_due + timedelta(weeks=((d_from - next_due).days + 6) // 7)
-            if show <= d_to:
-                out.append(
-                    {
-                        **base,
-                        "kind": "recurrence",
-                        "date": show.isoformat(),
-                        "start": start,
-                        "end": end,
-                        "ghost": False,
-                        "occurrence_n": 0,
-                        "overdue_since": next_due.isoformat(),
-                    }
-                )
-                if day == show:
-                    day += timedelta(days=cadence)
-                    n += 1
-    # #376 (Pepe, 25-sep): una semanal no cambia de día. Si ESTA ocurrencia se movió
-    # (next_due_override), las previstas siguientes salen del ANCLA, no del día movido.
-    anclada = t.get("weekday") is not None and cadence % 7 == 0 and t.get("next_due_override")
-    natural = date.fromisoformat(service.next_due_date({**t, "next_due_override": None})) if anclada else None
-    # #1485: el día que ya lleva la vencida no lleva además su proyectada (salían en pareja, llena y discontinua).
-    con_vencida = {o["date"] for o in out}
-    while day <= d_to and n < MAX_OCCURRENCES_PER_TICKET:
-        if day.isoformat() in con_vencida:
-            day = siguiente(day)
-            n += 1
-            continue
+    for f in instancias.fichas(conn, d_from, d_to, owner=agent, project_id=project_id):
+        if f["plantilla_status"] in CLOSED_STATUSES and f["estado"] == "pendiente":
+            continue  # serie cerrada: queda su historial, no lo que estaba por venir
+        start = f["hora"]
         out.append(
             {
-                **base,
+                "ticket_id": f["template_id"],
+                "plan_key": f["plan_key"],
+                "title": f["titulo"],
+                "owner": f["owner"],
+                "project_id": f["project_id"],
+                "status": f["plantilla_status"],
+                "priority": f["priority"],
+                "due_state": None,
+                "last_change": None,
+                "cadence_days": f["cadence_days"],
+                "preferred_time": f["hora_plantilla"],
+                "all_day": False,
+                "duration_min": f["duracion_min"],
                 "kind": "recurrence",
-                "date": day.isoformat(),
+                "date": f["fecha"],
                 "start": start,
-                "end": end,
-                "ghost": n > 0,
-                "occurrence_n": n,
+                "end": _end_time(start, f["duracion_min"]) if start else None,
+                "ghost": False,
+                "occurrence_n": 0,
+                "instance_id": f["id"],
+                "estado": f["estado"],
+                "tocada": f["tocada"],
+                "tipo": f["tipo"],
+                "hora_plantilla": f["hora_plantilla"],
+                "fecha_plantilla": f["fecha_plantilla"],
+                "hecha_at": f["hecha_at"],  # #1534: para pintar «hecha tarde · a las 19:40» (Lienzo, c3)
+                "autocompleta": bool(f["autocompleta"]),  # #1547: se completa sola al acabar su hora
+                "hecha_por": f["hecha_por"],  # #1547 (c3, Lienzo): «hecha sola» = hecha_por «faros» con autocompleta
             }
         )
-        if anclada and n == 0:
-            # la movida sustituye a la del ancla; la siguiente es la del ancla + cadencia
-            day = natural + timedelta(days=cadence)
-            while day <= date.fromisoformat(out[-1]["date"]):
-                day += timedelta(days=cadence)
-            n += 1
-            continue
-        day = siguiente(day)
-        n += 1
+        if not f["owner"]:
+            # #1513: como una tarea suelta sin dueño (#1495): en el carril de quien la creó, «de quién la coja».
+            out[-1].update(owner=f["created_by"], sin_dueno=True)
     return out
 
 

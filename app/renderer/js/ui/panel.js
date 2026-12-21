@@ -12,6 +12,7 @@ import { t as tr, applyI18n } from '../i18n.js'; // #314
 import { api } from '../api.js';
 import { notaHTML, avisosDe } from './criterio_avisos.js'; // #1136
 import { renderDepsSection } from './deps.js'; // #1349
+import { renderRepite, kindPill } from './ficha.js'; // c3 (#1515)
 
 let handlers = null; // { onTransition(t, target, action), onOpenJob(jobId), onPatchTime(t, patch), onPatchFields(t, patch), onTiempoLibre(t, libre), onClose }
 
@@ -99,19 +100,28 @@ function renderEditSection(t, board) {
 
 /* ---------- T2.10: sección «Tiempo» editable ---------- */
 
-function renderTimeSection(t) {
+function renderTimeSection(t, { soloLibre = false } = {}) {
   const s = document.createElement('section');
   s.className = 'panel__section';
   const recurring = Boolean(t.cadence_days);
   const closed = t.status === 'verified' || t.status === 'rejected';
-  s.innerHTML = `
-    <div class="panel__section-title">Tiempo</div>
-    ${fmtWhenScheduled(t) ? `<div class="time__now">${recurring && !t.scheduled_at ? '↻' : '📅'} ${esc(fmtWhenScheduled(t))}</div>` : ''}
+  const libre = `
     <label class="libre">
       <input type="checkbox" class="libre__check" id="tm-libre" role="switch" disabled${closed ? ' data-cerrada="1"' : ''}>
       <span class="libre__txt"><span class="libre__name">Tiempo libre</span>
         <span class="hint">su timbre suena como invitación, no como aviso de trabajo</span></span>
-    </label>
+    </label>`;
+  /* c3 (Lienzo, 10-dic): en una que se repite el selector es la única puerta para cambiarla; de «Tiempo»
+     se queda solo el interruptor de tiempo libre */
+  if (soloLibre) {
+    s.innerHTML = `<div class="panel__section-title">Timbre</div>${libre}`;
+    pintarLibre(s, t);
+    return s;
+  }
+  s.innerHTML = `
+    <div class="panel__section-title">Tiempo</div>
+    ${fmtWhenScheduled(t) ? `<div class="time__now">${recurring && !t.scheduled_at ? '↻' : '📅'} ${esc(fmtWhenScheduled(t))}</div>` : ''}
+    ${libre}
     <form class="time-form" id="time-form">
       <div class="field-row-3">
         <div class="field">
@@ -189,6 +199,19 @@ async function pintarLibre(s, t) {
 
 export function initPanel(h) {
   handlers = h;
+  /* lo último que tuvo el foco fuera del panel: al abrirlo, la vista suele haberse repintado ya y la
+     tarjeta que se pulsó ya no es la que está en el documento. Un clic en algo que no coge el foco lo borra */
+  document.addEventListener('focusin', (e) => {
+    if (!e.target.closest?.('#panel')) lastOutside = e.target;
+  });
+  document.addEventListener(
+    'pointerdown',
+    (e) => {
+      if (!e.target.closest?.('#panel'))
+        lastOutside = e.target.closest?.('[tabindex], button, a[href], input, select, textarea') ?? null;
+    },
+    true,
+  );
   document.getElementById('panel-scrim').addEventListener('click', () => handlers.onClose());
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && !document.getElementById('panel').hidden) handlers.onClose();
@@ -197,15 +220,53 @@ export function initPanel(h) {
 
 let hideTimer = null; // cerrar y abrir en <240 ms dejaba el panel oculto con el velo puesto
 
+/* El foco entra en el panel al abrir y vuelve a lo que lo abrió al cerrar (también con Escape), en
+   todas las tareas. Antes se quedaba en la tarjeta y, con el teclado, había que pasar por todo el
+   calendario para llegar a la ficha. La tarjeta puede haberse repintado mientras: se busca la nueva
+   por su data-ficha / data-id. */
+let opener = null; // { el, sel } | null
+let lastOutside = null;
+
+function openerOf(el) {
+  if (!el || el === document.body || el.closest('#panel')) return null;
+  const key = el.dataset?.ficha
+    ? `[data-ficha="${el.dataset.ficha}"]`
+    : el.dataset?.id
+      ? `[data-id="${el.dataset.id}"]`
+      : null;
+  return { el, sel: key && el.className ? `.${[...el.classList][0]}${key}` : null };
+}
+
+function restoreFocus() {
+  const o = opener;
+  opener = null;
+  if (!o) return;
+  const find = () => (o.el.isConnected ? o.el : o.sel ? document.querySelector(o.sel) : null);
+  find()?.focus({ preventScroll: true });
+  /* cerrar suele repintar la vista (selected = null, y el calendario se vuelve a pedir): mientras el foco
+     se quede en nada, se busca la tarjeta nueva, hasta 1,5 s. Si el foco ya está en otro sitio, se deja */
+  let n = 0;
+  const again = () => {
+    if (document.activeElement !== document.body || document.getElementById('panel').classList.contains('is-open'))
+      return;
+    find()?.focus({ preventScroll: true });
+    if (document.activeElement === document.body && ++n < 15) setTimeout(again, 100);
+  };
+  setTimeout(again, 100);
+}
+
 export function closePanel() {
   const panel = document.getElementById('panel');
   const scrim = document.getElementById('panel-scrim');
+  const tenia = panel.contains(document.activeElement);
   panel.classList.remove('is-open');
   scrim.hidden = true;
   clearTimeout(hideTimer);
   hideTimer = setTimeout(() => {
     panel.hidden = true;
   }, 240);
+  if (tenia || document.activeElement === document.body) restoreFocus();
+  else opener = null;
 }
 
 /* el único sitio que abre el panel (ticket o job): cancela el cierre pendiente */
@@ -213,10 +274,17 @@ export function showPanelShell() {
   const panel = document.getElementById('panel');
   const scrim = document.getElementById('panel-scrim');
   clearTimeout(hideTimer);
+  /* al reabrir tras guardar (el foco estaba dentro), se queda el de antes */
+  opener = openerOf(document.activeElement) ?? openerOf(lastOutside) ?? opener;
   panel.innerHTML = '';
+  panel.classList.remove('is-repite', 'is-serie', 'panel--franja'); // c3: la hoja de una ficha, solo para una ficha
   panel.hidden = false;
   scrim.hidden = false;
-  requestAnimationFrame(() => panel.classList.add('is-open'));
+  panel.tabIndex = -1;
+  requestAnimationFrame(() => {
+    panel.classList.add('is-open');
+    if (!panel.contains(document.activeElement)) panel.focus({ preventScroll: true });
+  });
   return panel;
 }
 
@@ -282,17 +350,24 @@ function renderPlanSections(t, plan) {
   return s;
 }
 
-export async function openPanel(t, board) {
+/* opts (c3): { ficha: {instance_id, date} del día que se abrió, pos: 'dia'|'serie', prefill } */
+export async function openPanel(t, board, opts = {}) {
   const proj = board.projects.find((p) => p.id === t.project_id);
   const plan = parsePlan(t);
   const panel = showPanelShell();
+  const repite = Boolean(t.cadence_days);
+  const franja = t.tipo === 'franja';
+  panel.classList.toggle('is-repite', repite);
+  panel.classList.toggle('panel--franja', franja);
 
   /* ---------- cabecera ---------- */
   const head = document.createElement('header');
   head.className = 'panel__head';
 
   const badges = [];
-  if (t.due_state === 'overdue')
+  if (repite) {
+    /* c3: el vencimiento de la PLANTILLA no dice nada del día abierto; el estado del día va en la ficha */
+  } else if (t.due_state === 'overdue')
     badges.push(
       `<span class="badge badge--overdue">${tr('▲ vencida')}${t.due_at ? ' · ' + fmtDate(t.due_at) : ''}</span>`,
     );
@@ -305,11 +380,12 @@ export async function openPanel(t, board) {
       <span class="card__project">
         <span class="card__project-dot" style="background:${esc(projectColor(proj))}"></span>${esc(proj?.name ?? '—')}
       </span>
+      ${repite ? kindPill(t) : ''}
       ${badges.join('')}
       <button class="panel__close" aria-label="Cerrar panel">✕</button>
     </div>
     <h2 class="panel__title">${esc(t.title)}</h2>
-    ${t.description && !plan ? `<p class="panel__desc">${esc(t.description)}</p>` : ''}
+    ${t.description && !plan && !repite ? `<p class="panel__desc">${esc(t.description)}</p>` : ''}
     ${t.last_change ? `<div class="panel__change">→ ${esc(STATUS_LABEL[t.last_change.to] ?? t.last_change.to)} · ${fmtWhen(t.last_change.at)}${t.last_change.by ? ' · ' + esc(t.last_change.by) : ''}</div>` : ''}
     <div class="panel__facts">
       <span>estado <b>${STATUS_LABEL[t.status] ?? t.status}</b></span>
@@ -327,11 +403,32 @@ export async function openPanel(t, board) {
   body.className = 'panel__body';
   panel.appendChild(body);
 
+  /* ---------- c3 (#1515): el selector «Solo el jueves 10 | Del jueves 10 en adelante», arriba ---------- */
+  if (repite) {
+    let sec = null;
+    const ctx = {
+      ref: opts.ficha,
+      pos: opts.pos,
+      prefill: opts.prefill,
+      onChanged: (next) => {
+        if (next.soloRepintar) {
+          const nuevo = renderRepite(t, { ...ctx, pos: next.pos, prefill: null });
+          sec.replaceWith(nuevo);
+          sec = nuevo;
+          return;
+        }
+        handlers.onFichaChanged?.(t, opts.ficha, next);
+      },
+    };
+    sec = renderRepite(t, ctx);
+    body.appendChild(sec);
+  }
+
   /* ---------- T3.7: ficha del Plan por secciones ---------- */
   if (plan) body.appendChild(renderPlanSections(t, plan));
 
   /* ---------- #1349: dependencias (solo si la tarea es de un workflow) ---------- */
-  body.appendChild(renderDepsSection(t, { me: handlers.me }));
+  if (!franja) body.appendChild(renderDepsSection(t, { me: handlers.me }));
 
   /* ---------- criterio de verificación (sin Plan: el del ticket) ---------- */
   if (t.verify_criteria && !(plan && plan.criterio)) {
@@ -344,7 +441,7 @@ export async function openPanel(t, board) {
   }
 
   /* ---------- acciones (camino de teclado) ---------- */
-  const legal = TRANSITIONS[t.status] ?? {};
+  const legal = franja ? {} : (TRANSITIONS[t.status] ?? {}); // c3: una franja no se cumple ni se incumple
   const targets = Object.keys(legal);
   if (targets.length) {
     const s = document.createElement('section');
@@ -435,11 +532,11 @@ export async function openPanel(t, board) {
     body.appendChild(s);
   }
 
-  /* ---------- T2.3: ficha editable ---------- */
-  body.appendChild(renderEditSection(t, board));
+  /* ---------- T2.3: ficha editable (c3: no en las que se repiten; ahí manda el selector) ---------- */
+  if (!repite) body.appendChild(renderEditSection(t, board));
 
   /* ---------- T2.10: tiempo ---------- */
-  body.appendChild(renderTimeSection(t));
+  body.appendChild(renderTimeSection(t, { soloLibre: repite }));
 
   /* ---------- historial ---------- */
   const hs = document.createElement('section');

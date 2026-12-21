@@ -4,9 +4,9 @@
    tarjetas mínimas (punto de estado + título + hora + quién).
    Arriba, la banda «sin hora» de cada día: ahí vive casi toda la
    Casa (las recurrentes no tienen hora). Arrastrar entre días →
-   el motor mueve la fecha (/schedule; una recurrente mueve SOLO su
-   próxima ocurrencia). Las ocurrencias proyectadas (ghost) van en
-   gris y solo se miran. Sin estado optimista.
+   el motor mueve la fecha (/schedule; un día de una que se repite,
+   su ficha: SOLO ese día). Las franjas son el fondo de la columna.
+   Sin estado optimista.
    ============================================================ */
 
 import { esc } from '../util.js';
@@ -22,8 +22,18 @@ import {
   MIN_DUR,
   isClosed,
   isOverdue,
-  closedLine,
   placeScroll,
+  isFicha,
+  isFranja,
+  isMoved,
+  fichaClasses,
+  fichaTitle,
+  stateText,
+  canDrag,
+  renderFranja,
+  renderWasSlot,
+  ICON_REP,
+  fichaGlyph,
 } from './calendar_day.js';
 
 export const WEEK_HOUR_H = 48; // px por hora — más denso que Día
@@ -64,13 +74,20 @@ export function renderWeek(body, state, range) {
   }
   const days = daysBetween(range.from, range.to);
   const slots = data.slots ?? [];
-  const items = (data.items ?? []).filter((it) => it.date >= range.from && it.date <= range.to);
+  const inRange = (data.items ?? []).filter(
+    (it) => it.date >= range.from && it.date <= range.to && it.estado !== 'anulada',
+  );
+  /* c3: las franjas son el fondo de la columna, no tarjetas */
+  const franjas = inRange.filter((it) => isFranja(it) && it.start);
+  const items = inRange.filter((it) => !isFranja(it));
   const timed = items.filter((it) => it.start);
+  /* el hueco, solo si se movió dentro de su día (ver calendar_day.js) */
+  const wasSlots = timed.filter((it) => isMoved(it) && it.hora_plantilla && it.date === it.fecha_plantilla);
   const today = handlers.todayISO();
 
   let hFrom = DAY_FROM,
     hTo = DAY_TO;
-  for (const it of timed) {
+  for (const it of [...timed, ...franjas]) {
     hFrom = Math.min(hFrom, Math.floor(toMin(it.start) / 60));
     hTo = Math.max(hTo, Math.ceil((toMin(it.start) + durationOf(it)) / 60));
   }
@@ -117,12 +134,7 @@ export function renderWeek(body, state, range) {
     cell.dataset.date = d;
     const mine = loose
       .filter((it) => it.date === d)
-      .sort(
-        (a, b) =>
-          Number(a.ghost) - Number(b.ghost) ||
-          (a.overdue_since ? -1 : 0) - (b.overdue_since ? -1 : 0) ||
-          a.ticket_id - b.ticket_id,
-      );
+      .sort((a, b) => Number(isOverdue(b)) - Number(isOverdue(a)) || a.ticket_id - b.ticket_id);
     for (const it of mine) cell.appendChild(renderMini(it, false));
     band.appendChild(cell);
   }
@@ -160,6 +172,10 @@ export function renderWeek(body, state, range) {
       s.title = `franja de la Casa ${a}–${b}`;
       col.appendChild(s);
     }
+    /* c3: las franjas de ese día, de fondo (lo que cae encima va por delante), y el hueco de lo movido */
+    for (const it of franjas.filter((x) => x.date === d)) col.appendChild(renderFranja(it, hFrom, WEEK_HOUR_H));
+    for (const it of wasSlots.filter((x) => x.fecha_plantilla === d))
+      col.appendChild(renderWasSlot(it, hFrom, WEEK_HOUR_H));
     for (let i = 0; i < hours.length; i++) {
       const ln = document.createElement('div');
       ln.className = 'day__line';
@@ -265,33 +281,34 @@ function statusDot(it) {
 
 function renderMini(it, _timed) {
   const el = document.createElement('article');
-  el.className = `week__mini${it.ghost ? ' is-ghost' : ''}${isClosed(it) ? ' is-closed' : ''}${isOverdue(it) ? ' is-overdue' : ''}`;
+  el.className = `week__mini${isClosed(it) ? ' is-closed' : ''}${isOverdue(it) ? ' is-overdue' : ''}${fichaClasses(it)}`;
   el.dataset.id = it.ticket_id;
+  if (isFicha(it)) el.dataset.ficha = it.instance_id;
   el.tabIndex = 0;
   el.setAttribute('role', 'button');
   el.setAttribute(
     'aria-label',
-    `${it.title}${it.start ? ', ' + it.start : ''} — ${it.owner ?? ''}. ${tr('Abrir detalle')}`,
+    `${it.title}${it.start ? ', ' + it.start : ''}${fichaTitle(it) ? ', ' + fichaTitle(it) : ''} — ${it.owner ?? ''}. ${tr('Abrir detalle')}`,
   );
   el.style.setProperty('--stripe', projectStripe(it));
-  el.title = it.ghost
-    ? 'ocurrencia prevista: se mueve arrastrando la próxima real'
-    : isClosed(it)
-      ? `${it.title} · ${closedLine(it)}`
-      : `${it.title} · ${STATUS_LABEL[it.status] ?? it.status}`;
+  el.title = isClosed(it)
+    ? `${it.title} · ${stateText(it)}`
+    : `${it.title} · ${fichaTitle(it) || (STATUS_LABEL[it.status] ?? it.status)}`;
+  /* c3: una ficha dice su estado con un glifo (la palabra, en title/aria-label); el punto de estado
+     de la plantilla no dice nada de ESE día y se queda para las tareas sueltas */
   el.innerHTML = `
-    <div class="week__mini-title">${statusDot(it)}<span>${esc(it.title)}</span></div>
-    <div class="week__mini-meta">${it.start ? `<b>${esc(it.start)}</b>` : ''}<span>${esc(it.owner ?? '')}</span>${isClosed(it) ? `<span class="week__closed">✓ ${esc(closedLine(it))}</span>` : badges(it)}</div>`;
+    <div class="week__mini-title">${isFicha(it) ? ICON_REP + fichaGlyph(it) : statusDot(it)}<span>${esc(it.title)}</span></div>
+    <div class="week__mini-meta">${it.start ? `<b>${esc(it.start)}</b>` : ''}<span>${esc(it.owner ?? '')}</span>${isClosed(it) ? `<span class="week__closed">${stateText(it)}</span>` : badges(it)}</div>`;
   el.addEventListener('click', () => {
-    if (!el._justDragged) handlers.onOpen(it.ticket_id);
+    if (!el._justDragged) handlers.onOpen(it.ticket_id, it);
   }); // el clic que cierra un arrastre no abre
   el.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
-      handlers.onOpen(it.ticket_id);
+      handlers.onOpen(it.ticket_id, it);
     }
   });
-  if (!it.ghost && !isClosed(it)) makeDayDraggable(el, it, WEEK_DRAG);
+  if (canDrag(it)) makeDayDraggable(el, it, WEEK_DRAG);
   return el;
 }
 

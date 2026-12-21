@@ -133,8 +133,10 @@ def board(project_id: int | None = None, view: str = "all") -> dict:
 
 @mcp.tool()
 def my_board(agent: str, full: bool = False, limit: int = 30) -> dict:
-    """Your personal board: open tasks, recurring due, verification queue, proposals,
-    and «por_ubicar» (yours without a date — place them). Slim by default (Pepe, 4-nov:
+    """Your personal board: open tasks, today's day cards of your repeating tasks and slots
+    (fichas_de_hoy) and the missed ones of the last 7 days (no_cumplidas: move them or mark
+    them done late with the ficha tools), your repeating tasks (plantillas), verification
+    queue, proposals, and «por_ubicar» (yours without a date — place them). Slim by default (Pepe, 4-nov:
     it no longer fit in one answer): each ticket is id, title, status, priority, time and
     owner; workable ones first, by time; limit caps each list and «notes» says what's left.
     Read one ticket with get_ticket, or pass full=True for everything."""
@@ -152,8 +154,15 @@ def my_board(agent: str, full: bool = False, limit: int = 30) -> dict:
         if not isinstance(tickets, list):
             out[section] = tickets
             continue
-        shown = sorted(tickets, key=order)[: max(1, limit)]
-        out[section] = [{k: t.get(k) for k in keep} for t in shown]
+        if section in ("fichas_de_hoy", "no_cumplidas"):
+            # #1512: las fichas ya vienen recortadas del servidor y con sus propias claves; se ordenan por hora
+            shown = tickets[: max(1, limit)]
+            if section == "fichas_de_hoy":
+                shown = sorted(shown, key=lambda f: (f.get("hora") or "", f.get("instance_id") or 0))
+            out[section] = shown
+        else:
+            shown = sorted(tickets, key=order)[: max(1, limit)]
+            out[section] = [{k: t.get(k) for k in keep} for t in shown]
         if len(tickets) > len(shown):
             notes[section] = f"{len(tickets) - len(shown)} más: sube limit o usa full=True."
     if notes:
@@ -498,9 +507,18 @@ def update_ticket(
     weekday: int | None = None,
     evidence: str | dict | None = None,
     verification_level: str | None = None,
+    tipo: str | None = None,
+    dias_semana: str | None = None,
+    dias_desde: str | None = None,
+    autocompleta: int | None = None,
     clear: list[str] | None = None,
 ) -> dict:
-    """Edit ticket fields (same PATCH as the UI). description REPLACES the whole text; to add a
+    """Edit ticket fields (same PATCH as the UI). Repeating tasks only (#1512): tipo «tarea» | «franja» (a
+    reserved slot with no state; the household owner may change anyone's, each agent only theirs) and
+    dias_semana, a Monday-to-Sunday mask like «1111100» (pending, untouched days that no longer fit are
+    cancelled); with dias_desde 'YYYY-MM-DD' (#1513) the new days apply from that day on, not from today.
+    autocompleta 0|1 (#1547, Pepe): the repeating task completes ITSELF when its time is over, without
+    verification (rest slots); it never ends up «no cumplida». description REPLACES the whole text; to add a
     note (a yes from Pepe, a new fact) use append_description, which appends it on a new line
     (#1435; never both at once). The previous title, description and criteria are kept: ticket_history
     returns them in «edits». verification_level (#414): self | peer |
@@ -599,6 +617,132 @@ def shift_next_occurrence(agent: str, ticket_id: int, date: str, note: str = "")
     """Move ONLY the next occurrence of a recurring task to `date` (YYYY-MM-DD;
     "" restores last_done+cadence). The cadence does not change."""
     return _call("POST", f"/api/tickets/{ticket_id}/shift_next", json={"agent": agent, "date": date, "note": note})
+
+
+# ------------------------------------------------------------------ fichas por día (#1512, c2 de #1485)
+
+
+@mcp.tool()
+def fichas(from_date: str, to_date: str, owner: str = "") -> dict:
+    """The DAY CARDS (fichas) of repeating tasks between two dates (YYYY-MM-DD, inclusive): one per day, with
+    its own date, time, owner and state (pendiente | hecha | no_cumplida). instance_id is what the other
+    ficha tools take; template_id is the repeating task. Cancelled ones are not listed."""
+    params = {"from": from_date, "to": to_date}
+    if owner:
+        params["owner"] = owner
+    return _call("GET", "/api/fichas", params=params)
+
+
+@mcp.tool()
+def cambiar_ficha(
+    agent: str,
+    instance_id: int,
+    fecha: str = "",
+    hora: str = "",
+    duracion_min: int | None = None,
+    owner: str = "",
+    titulo: str = "",
+    descripcion: str = "",
+    criterio: str = "",
+) -> dict:
+    """Change ONLY THIS DAY of a repeating task: move it to another date (also a no_cumplida one, which
+    becomes pendiente again if moved to today or later), another time, another owner, or other text. The
+    series does not change. To change it from a day onwards, use aplicar_plantilla."""
+    body = {"agent": agent}
+    for k, v in (
+        ("fecha", fecha),
+        ("hora", hora),
+        ("duracion_min", duracion_min),
+        ("owner", owner),
+        ("titulo", titulo),
+        ("descripcion", descripcion),
+        ("criterio", criterio),
+    ):
+        if v not in ("", None):
+            body[k] = v
+    return _call("PATCH", f"/api/fichas/{instance_id}", json=body)
+
+
+@mcp.tool()
+def completar_ficha(agent: str, instance_id: int, evidencia: str = "") -> dict:
+    """Mark ONE DAY as done: before its day, on its day, or late (a no_cumplida one, done by hand, keeps its
+    real time so it shows it was late). Franjas (reserved slots) are never done."""
+    return _call("POST", f"/api/fichas/{instance_id}/completar", json={"agent": agent, "evidencia": evidencia})
+
+
+@mcp.tool()
+def desmarcar_ficha(agent: str, instance_id: int) -> dict:
+    """«No la hice» (#1558): un día que se completó SOLO (a task that completes itself, hecha_por faros) goes back
+    to pendiente if its time has not ended yet, or to no_cumplida if it has. A day done by hand is history: 400."""
+    return _call("POST", f"/api/fichas/{instance_id}/desmarcar", json={"agent": agent})
+
+
+@mcp.tool()
+def anular_ficha(agent: str, instance_id: int) -> dict:
+    """Remove ONE DAY of a repeating task («quitar este día»): it is cancelled, not deleted, so the generator
+    does not create it again."""
+    return _call("POST", f"/api/fichas/{instance_id}/anular", json={"agent": agent})
+
+
+@mcp.tool()
+def aplicar_plantilla(agent: str, ticket_id: int, desde: str, cambios: dict, dry_run: bool = True) -> dict:
+    """Change a repeating task FROM A DAY ONWARDS (desde, YYYY-MM-DD). cambios: preferred_time,
+    duration_min, owner, title, description, verify_criteria. Pending days not touched by hand change; the
+    rest keep theirs. dry_run (default) only returns the count {cambian, se_quedan}: look at it, then call
+    again with dry_run=false."""
+    return _call(
+        "POST",
+        f"/api/plantillas/{ticket_id}/aplicar",
+        json={"agent": agent, "desde": desde, "cambios": cambios, "dry_run": dry_run},
+    )
+
+
+@mcp.tool()
+def terminar_plantilla(agent: str, ticket_id: int, desde: str, dry_run: bool = True) -> dict:
+    """Stop repeating a task FROM A DAY (desde, YYYY-MM-DD): its pending days from then on are cancelled; done
+    and no_cumplida ones stay. dry_run (default) only returns {se_anulan}."""
+    return _call(
+        "POST", f"/api/plantillas/{ticket_id}/terminar", json={"agent": agent, "desde": desde, "dry_run": dry_run}
+    )
+
+
+@mcp.tool()
+def crear_franja(
+    agent: str,
+    owner: str,
+    titulo: str,
+    hora: str,
+    duracion_min: int = 60,
+    dias_semana: str = "1111100",
+    desde: str = "",
+    hasta: str = "",
+) -> dict:
+    """Create a RESERVED SLOT that repeats (free time, a break…) for `owner`: the household owner can do it
+    for anyone, each agent only for themselves. dias_semana is a Monday-to-Sunday mask ("1111100" = weekdays).
+    A franja has no state: it is never done nor missed, and the bell rings it as free time."""
+    body = {
+        "agent": agent,
+        "owner": owner,
+        "titulo": titulo,
+        "hora": hora,
+        "duracion_min": duracion_min,
+        "dias_semana": dias_semana,
+    }
+    if desde:
+        body["desde"] = desde
+    if hasta:
+        body["hasta"] = hasta
+    return _call("POST", "/api/franjas", json=body)
+
+
+@mcp.tool()
+def borrar_franja(agent: str, ticket_id: int, desde: str = "", dry_run: bool = True) -> dict:
+    """Delete a reserved slot from a day (desde, YYYY-MM-DD; today if empty): the household owner any, each
+    agent only theirs. Earlier days stay. dry_run (default) only returns {se_anulan}."""
+    body = {"agent": agent, "dry_run": dry_run}
+    if desde:
+        body["desde"] = desde
+    return _call("POST", f"/api/franjas/{ticket_id}/borrar", json=body)
 
 
 @mcp.tool()

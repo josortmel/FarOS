@@ -595,6 +595,8 @@ def propose_ticket(
     all_day=0,
     preferred_time=None,
     weekday=None,
+    *,
+    _fichas=True,
 ) -> dict:
     """Crea un ticket. kind='agentic' exige bloque job (prompt al menos).
 
@@ -726,6 +728,11 @@ def propose_ticket(
         conn.execute("UPDATE tickets SET status='accepted' WHERE id=?", (ticket_id,))
         _append_history(conn, ticket_id, "proposed", "accepted", agent, "auto-accept (creado desde la UI)")
     conn.commit()
+    if cadence_days and kind == "manual" and _fichas:
+        # #1512: una recurrente nace con sus fichas de las 4 semanas, no al día siguiente con el planificador
+        from . import instancias
+
+        instancias.generar(conn, date.today())
     if kind == "agentic":
         # DEPRECATED (v3): el job nace como entidad propia vinculada al ticket
         # (jobs.py). verify_level='none' conserva la semántica v1: run ok →
@@ -1069,6 +1076,13 @@ def complete_ticket(
             agent,
             _con_marca(f"recurrente ejecutada [{evidence_type}] {evidence}", marca),
         )
+        if t["kind"] == "manual":
+            # #1512: el complete de siempre deja hecha la ficha de hoy (o la siguiente de su cadencia)
+            from . import instancias
+
+            instancias.completar_por_plantilla(
+                conn, ticket_id, agent, date.today(), evidencia=f"{evidence_type}: {evidence}"
+            )
     elif t["verification_level"] == "self":
         conn.execute(
             "UPDATE tickets SET status='verified', evidence_type=?, evidence=?, verified_by=?, closed_at=? WHERE id=?",
@@ -1487,6 +1501,9 @@ UPDATABLE_FIELDS = {
     "owner",
     "evidence",
     "verification_level",
+    "tipo",  # #1512: tarea | franja, solo en las que se repiten
+    "dias_semana",  # #1512: máscara L-D, «1111100»
+    "autocompleta",  # #1547: 0 | 1, se completa sola al acabar su hora (Pepe, 10-dic)
 } | TEMPORAL_FIELDS
 
 
@@ -1539,6 +1556,10 @@ def update_ticket(conn, agent, ticket_id, **fields) -> dict:
             raise TicketError("append_description vacío", field="append_description", code="ticket.append_empty")
         vieja = t["description"] or ""
         fields["description"] = f"{vieja}\n{extra}" if vieja.strip() else extra
+    # #1513: los días de la semana «del día X en adelante» (la ficha abierta), no de hoy en adelante.
+    dias_desde = fields.pop("dias_desde", None)
+    if dias_desde is not None and "dias_semana" not in fields:
+        raise TicketError("dias_desde va con dias_semana", field="dias_desde", code="ticket.dias_desde_solo")
     unknown = set(fields) - UPDATABLE_FIELDS
     if unknown:
         raise TicketError(f"campos no editables: {sorted(unknown)}")
@@ -1563,6 +1584,30 @@ def update_ticket(conn, agent, ticket_id, **fields) -> dict:
             raise TicketError(f"ticket #{ticket_id} no tiene evidencia que reescribir (sin estampar)", field="evidence")
         if not (fields["evidence"] or "").strip():
             raise TicketError("evidence vacía", field="evidence")
+    if "autocompleta" in fields:
+        # #1547 (Pepe, 10-dic): una tarea que se repite que se completa sola al acabar su hora, sin verificación.
+        if not t["cadence_days"]:
+            raise TicketError("autocompleta: solo en las tareas que se repiten", field="autocompleta")
+        if fields["autocompleta"] not in (0, 1, True, False):
+            raise TicketError(f"autocompleta inválido: {fields['autocompleta']!r} (0 | 1)", field="autocompleta")
+        fields["autocompleta"] = int(fields["autocompleta"])
+    if "tipo" in fields or "dias_semana" in fields:
+        # #1512 (para #1514): pasar una tarea que se repite a franja, o cambiarle los días. Con la regla de Pepe de las
+        # franjas (7-dic): el dueño de la casa, las de cualquiera; cada uno, las suyas.
+        campo = "tipo" if "tipo" in fields else "dias_semana"
+        if not t["cadence_days"]:
+            raise TicketError(f"{campo}: solo en las tareas que se repiten", field=campo)
+        if "tipo" in fields and fields["tipo"] not in ("tarea", "franja"):
+            raise TicketError(f"tipo inválido: {fields['tipo']!r} (tarea | franja)", field="tipo")
+        if "dias_semana" in fields:
+            mascara = str(fields["dias_semana"] or "")
+            if not _RE_DIAS.match(mascara) or "1" not in mascara:
+                raise TicketError(
+                    f"dias_semana inválido: {fields['dias_semana']!r} (7 cifras 0/1, de lunes a domingo)",
+                    field="dias_semana",
+                )
+        if fields.get("tipo", t["tipo"]) == "franja" or t["tipo"] == "franja":
+            _puede_franja(agent, t["owner"])
     wd = fields.get("weekday", t["weekday"])
     wd = int(wd) if isinstance(wd, (int, str)) and str(wd).strip().lstrip("-").isdigit() else None
     fields = {**fields, **_validate_temporal(fields, t["cadence_days"], wd)}
@@ -1579,6 +1624,16 @@ def update_ticket(conn, agent, ticket_id, **fields) -> dict:
             "UPDATE tickets_fts SET title=?, description=? WHERE rowid=?",
             (fresh["title"], fresh["description"], ticket_id),
         )
+    if t["cadence_days"] and t["kind"] == "manual":
+        # #1512: lo de antes de las fichas sigue valiendo. Editar la plantilla cambia de HOY en adelante (las
+        # tocadas a mano se quedan) y mover la próxima mueve su ficha, no la serie.
+        from . import instancias
+
+        instancias.propagar(conn, t, fields, date.today(), agent)
+        if "dias_semana" in fields:
+            instancias.ajustar_dias(conn, ticket_id, agent, date.today(), desde=dias_desde, antes=dict(t))
+        if fields.get("next_due_override"):
+            instancias.mover_proxima(conn, ticket_id, fields["next_due_override"], agent, date.today())
     _append_history(conn, ticket_id, t["status"], t["status"], agent, f"editado: {', '.join(sorted(fields))}")
     ahora = datetime.now().isoformat(timespec="seconds")
     for campo in EDITS_KEPT & set(fields):
@@ -1767,20 +1822,55 @@ def _slim(t: dict) -> dict:
     return out
 
 
-def my_board(conn, agent, full: bool = False) -> dict:
+_FICHA_KEYS = (
+    "instance_id",
+    "template_id",
+    "titulo",
+    "fecha",
+    "hora",
+    "duracion_min",
+    "estado",
+    "tipo",
+    "tocada",
+    "hora_plantilla",
+    "fecha_plantilla",
+)
+_FICHAS = ("fichas_de_hoy", "no_cumplidas")
+
+
+def my_board(conn, agent, full: bool = False, hoy: date | None = None) -> dict:
     _validate_agent(agent)
-    b = _my_board_full(conn, agent)
+    b = _my_board_full(conn, agent, hoy or date.today())
     if full:
         return b
-    return {k: [_slim(t) for t in v] for k, v in b.items()}
+    return {
+        k: [{c: f.get(c) for c in _FICHA_KEYS} for f in v] if k in _FICHAS else [_slim(t) for t in v]
+        for k, v in b.items()
+    }
 
 
-def _my_board_full(conn, agent) -> dict:
+def _mis_fichas(conn, agent, hoy: date) -> dict:
+    """#1512: lo que se repite, por días. Las de hoy (también las franjas y las ya hechas) y las no cumplidas de
+    los últimos 7 días, la más reciente primero: son las que todavía se pueden mover o pasar a hechas a mano."""
+    from . import instancias
+
+    def con_id(f):
+        return {**f, "instance_id": f["id"]}
+
+    hoy_ = [con_id(f) for f in instancias.fichas(conn, hoy, hoy, owner=agent)]
+    semana = instancias.fichas(conn, hoy - timedelta(days=7), hoy - timedelta(days=1), owner=agent)
+    nc = [con_id(f) for f in semana if f["estado"] == "no_cumplida"]
+    nc.sort(key=lambda f: (f["fecha"], f["hora"] or ""), reverse=True)
+    return {"fichas_de_hoy": hoy_, "no_cumplidas": nc}
+
+
+def _my_board_full(conn, agent, hoy: date | None = None) -> dict:
     mine = list_tickets(conn, owner=agent)
     return {
         "mine_open": [t for t in mine if not t.get("cadence_days")],
-        "due_recurrentes": [t for t in mine if t.get("cadence_days") and t["due"]],
-        "recurrentes_al_dia": [t for t in mine if t.get("cadence_days") and not t["due"]],
+        **_mis_fichas(conn, agent, hoy or date.today()),
+        # las plantillas (lo que se cambia «del día X en adelante»), sin fichas: esas van arriba
+        "plantillas": sorted((t for t in mine if t.get("cadence_days")), key=lambda t: t["id"]),
         "needs_my_verification": [
             t
             for t in list_tickets(conn, status="done")
@@ -1803,3 +1893,75 @@ def _unplaced(t: dict) -> bool:
     if t.get("cadence_days"):
         return not t.get("preferred_time")
     return not (t.get("scheduled_at") or t.get("due_at"))
+
+
+# ------------------------------------------------------------------ franjas (#1512, c2 de #1485)
+
+_RE_HORA = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+_RE_DIAS = re.compile(r"^[01]{7}$")
+
+
+def _puede_franja(agent, owner) -> None:
+    """Pepe (7-dic 12:45): el dueño de la casa crea, cambia y borra las franjas de cualquiera; cada uno, las suyas."""
+    if agent != HOUSE_OWNER and agent != owner:
+        e = TicketError(
+            f"{agent} no puede tocar las franjas de {owner}: cada uno las suyas, y {HOUSE_OWNER} las de todos",
+            code="franja.ajena",
+        )
+        e.status = 403
+        raise e
+
+
+def crear_franja(
+    conn, agent, owner, titulo, hora, duracion_min=60, dias_semana="1111100", desde=None, hasta=None
+) -> dict:
+    """Un espacio reservado que se repite (rato libre, descanso…): plantilla de tipo «franja» con sus días de
+    la semana (máscara L-D) y sus fichas de las 4 semanas. Una franja no tiene estado: no se cumple ni se
+    incumple."""
+    _validate_agent(agent)
+    _validate_agent(owner)
+    _puede_franja(agent, owner)
+    if not _RE_HORA.match(str(hora or "")):
+        raise TicketError(f"hora inválida: {hora!r} (HH:MM)", field="hora")
+    if not _RE_DIAS.match(str(dias_semana or "")) or "1" not in dias_semana:
+        raise TicketError(
+            f"dias_semana inválido: {dias_semana!r} (7 cifras 0/1, de lunes a domingo)", field="dias_semana"
+        )
+    desde_d = date.fromisoformat(str(desde)[:10]) if desde else date.today()
+    hasta_d = date.fromisoformat(str(hasta)[:10]) if hasta else None
+    if hasta_d and hasta_d < desde_d:
+        raise TicketError("hasta es anterior a desde", field="hasta")
+    t = propose_ticket(
+        conn,
+        agent,
+        titulo,
+        owner=owner,
+        cadence_days=1,
+        preferred_time=hora,
+        duration_min=duracion_min,
+        auto_accept=True,
+        _fichas=False,
+    )["ticket"]
+    conn.execute(
+        "UPDATE tickets SET tipo = 'franja', dias_semana = ?, serie_desde = ?, serie_hasta = ? WHERE id = ?",
+        (dias_semana, desde_d.isoformat(), hasta_d.isoformat() if hasta_d else None, t["id"]),
+    )
+    conn.commit()
+    from . import instancias
+
+    instancias.generar(conn, date.today())
+    n = conn.execute("SELECT COUNT(*) FROM ticket_instances WHERE template_id = ?", (t["id"],)).fetchone()[0]
+    return {**dict(conn.execute("SELECT * FROM tickets WHERE id = ?", (t["id"],)).fetchone()), "fichas": n}
+
+
+def borrar_franja(conn, agent, ticket_id, desde=None, dry_run=False) -> dict:
+    """Borrar una franja desde un día (hoy si no se dice): la serie acaba la víspera y sus fichas de ese día en
+    adelante se anulan. Lo de antes se queda, como en cualquier plantilla."""
+    _validate_agent(agent)
+    t = _get(conn, ticket_id)
+    if t["tipo"] != "franja":
+        raise TicketError(f"#{ticket_id} no es una franja", field="ticket_id")
+    _puede_franja(agent, t["owner"])
+    from . import instancias
+
+    return instancias.terminar_plantilla(conn, ticket_id, desde or date.today(), agent, dry_run=dry_run)

@@ -231,7 +231,7 @@ def test_my_board_sections(conn):
     s.complete_ticket(conn, "bob", t3["id"], "file_path", "spec.md")
     board = s.my_board(conn, "alice")
     assert any(t["id"] == t1["id"] for t in board["mine_open"])
-    assert any(t["id"] == t2["id"] for t in board["due_recurrentes"])
+    assert any(t["id"] == t2["id"] for t in board["plantillas"])  # #1512: sus días van en fichas_de_hoy
     assert any(t["id"] == t3["id"] for t in board["needs_my_verification"])
     prima_board = s.my_board(conn, "bob")
     assert not prima_board["needs_my_verification"]

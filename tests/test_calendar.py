@@ -5,7 +5,7 @@ from datetime import date, timedelta
 import pytest
 
 from faros import agenda as cal
-from faros import db
+from faros import db, instancias
 from faros import service as s
 from faros.service import TicketError
 
@@ -30,12 +30,22 @@ def _dates(items, tid):
     return [i["date"] for i in items if i["ticket_id"] == tid]
 
 
-def test_recurrente_projects_next_and_ghosts(conn):
+def _fichas_desde(conn, tid, hoy):
+    """#1512: una recurrente nace con fichas desde HOY. Para mirar un mes fijo, se regeneran desde ese día con su
+    ancla (la de last_done_at), como si el planificador hubiera corrido entonces."""
+    conn.execute("DELETE FROM ticket_instances WHERE template_id = ?", (tid,))
+    conn.execute("UPDATE tickets SET serie_desde = NULL WHERE id = ?", (tid,))
+    instancias.generar(conn, hoy)
+
+
+def test_recurrente_una_ficha_por_dia_y_ninguna_fantasma(conn):
+    # #1512: antes la próxima era real y las siguientes, fantasmas (ghost). Ahora cada día es una ficha de verdad.
     t = _recurrente(conn, "2026-09-01T10:00:00", 7, preferred_time="09:00", duration_min=30)
+    _fichas_desde(conn, t["id"], date(2026, 9, 3))
     res = cal.occurrences(conn, "2026-09-01", "2026-09-30")
     mine = [i for i in res["items"] if i["ticket_id"] == t["id"]]
     assert [i["date"] for i in mine] == ["2026-09-08", "2026-09-15", "2026-09-22", "2026-09-29"]
-    assert [i["ghost"] for i in mine] == [False, True, True, True]
+    assert [i["ghost"] for i in mine] == [False, False, False, False]
     assert mine[0]["kind"] == "recurrence" and mine[0]["start"] == "09:00" and mine[0]["end"] == "09:30"
     # el orden es ALFABETICO, no el del roster: con los nombres viejos
     # (Eco, Hilo, Lienzo, el dueño, Prima) tambien lo era y no se notaba.
@@ -43,35 +53,29 @@ def test_recurrente_projects_next_and_ghosts(conn):
     assert res["slots"] == [["09:00", "12:00"], ["14:00", "18:00"]]
 
 
-def test_override_moves_only_next(conn):
+def test_mover_un_dia_no_arrastra_a_los_siguientes(conn):
+    # #1512: lo que hacía next_due_override (mover solo la próxima) ahora es mover SU ficha.
     t = _recurrente(conn, "2026-09-01T10:00:00", 7)
-    s.update_ticket(conn, "alice", t["id"], next_due_override="2026-09-10")
+    _fichas_desde(conn, t["id"], date(2026, 9, 3))
+    instancias.mover_proxima(conn, t["id"], "2026-09-10", "alice", date(2026, 9, 3))
     res = cal.occurrences(conn, "2026-09-01", "2026-09-30")
-    assert _dates(res["items"], t["id"]) == ["2026-09-10", "2026-09-17", "2026-09-24"]
+    assert _dates(res["items"], t["id"]) == ["2026-09-10", "2026-09-15", "2026-09-22", "2026-09-29"]
 
 
-def test_overdue_recurrente_appears_on_range_start(conn):
-    t = _recurrente(conn, "2020-01-01T10:00:00", 7)  # vencidísima
-    today = date.today()
-    res = cal.occurrences(conn, today.isoformat(), (today + timedelta(days=6)).isoformat())
-    mine = [i for i in res["items"] if i["ticket_id"] == t["id"]]
-    assert mine[0]["date"] == today.isoformat() and mine[0]["ghost"] is False
-    assert mine[0]["overdue_since"] == "2020-01-08" and mine[0]["due_state"] == "overdue"
-
-
-def test_una_vencida_no_sale_dos_veces_el_mismo_dia(conn):
-    """#1485 (Pepe, 3-dic): las recurrentes vencidas salían en pareja en el primer día del rango, una tarjeta
-    llena (la vencida, overdue_since) y otra discontinua (la proyectada del mismo día). En la casa, 16 por semana."""
-    lunes = date.today() + timedelta(days=7 - date.today().weekday())  # el próximo lunes: no depende de hoy
-    diaria = _recurrente(conn, (lunes - timedelta(days=17)).isoformat() + "T10:00:00", 1, title="Descanso")
-    semanal = _recurrente(conn, (lunes - timedelta(days=21)).isoformat() + "T10:00:00", 7, title="Semanal sin ancla")
-    res = cal.occurrences(conn, lunes.isoformat(), (lunes + timedelta(days=6)).isoformat())
-    for t in (diaria, semanal):
-        fechas = _dates(res["items"], t["id"])
-        assert len(fechas) == len(set(fechas)), f"{t['title']}: {fechas}"
-        primera = [i for i in res["items"] if i["ticket_id"] == t["id"]][0]
-        assert primera["date"] == lunes.isoformat() and primera["ghost"] is False and primera.get("overdue_since")
-    assert len(_dates(res["items"], diaria["id"])) == 5  # de lunes a viernes, una por día
+def test_una_no_cumplida_se_queda_en_su_dia(conn):
+    """Pepe, 3-dic: un día que no se hizo queda NO CUMPLIDO en su día y no se arrastra. Antes la vencida se
+    apilaba al inicio del rango y salía en pareja con la proyectada del mismo día (16 por semana en la casa)."""
+    lunes = date(2026, 12, 7)
+    diaria = _recurrente(conn, None, 1, title="Descanso")
+    _fichas_desde(conn, diaria["id"], lunes)
+    instancias.cerrar_dias(conn, lunes + timedelta(days=3))  # lunes, martes y miércoles sin hacer
+    res = cal.occurrences(conn, (lunes + timedelta(days=2)).isoformat(), (lunes + timedelta(days=6)).isoformat())
+    mine = [i for i in res["items"] if i["ticket_id"] == diaria["id"]]
+    assert [(i["date"], i["estado"]) for i in mine] == [
+        ("2026-12-09", "no_cumplida"),
+        ("2026-12-10", "pendiente"),
+        ("2026-12-11", "pendiente"),
+    ]
 
 
 def test_scheduled_and_due_items(conn):
@@ -167,6 +171,7 @@ def test_diaria_solo_de_lunes_a_viernes(conn):
     la próxima es el lunes 9 y el calendario no enseña ni sábado ni domingo."""
     t = _recurrente(conn, "2026-11-06T12:00:00", 1, preferred_time="12:00", duration_min=30)
     assert s.next_due_date(dict(s._get(conn, t["id"]))) == "2026-11-09"
+    _fichas_desde(conn, t["id"], date(2026, 11, 6))
     items = cal.occurrences(conn, "2026-11-06", "2026-11-17")["items"]
     assert _dates(items, t["id"]) == [
         "2026-11-09",

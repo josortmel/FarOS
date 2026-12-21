@@ -25,6 +25,24 @@ from .scheduler import scheduler_loop
 DEFAULT_PORT = 8756
 
 
+def apagar_salidas_si_copia(db_file: str, entorno=None) -> list[str]:
+    """#1534 (10-dic): un daemon sobre una base que no es la de la casa no habla con el mundo. Una copia levantada a
+    mano para probar arrancó timbre (avisos dobles a los cuatro por el relay de verdad), el bot de Telegram (con el
+    token de Pepe) y el scheduler de jobs. Fuera de la casa, por defecto: FAROS_TIMBRE=0, FAROS_TELEGRAM=0 y
+    FAROS_JOBS=0. Lo puesto a mano manda (las e2e piden su timbre con FAROS_TIMBRE=1, apuntado a un relay que no
+    existe); FAROS_COMO_CASA=1 no apaga nada. ECORELAY_WS_URL NO cuenta como «puesto a mano»: el plugin de relay la
+    pone en todas nuestras sesiones, y una copia lanzada por un agente la hereda (16-dic). Devuelve lo apagado."""
+    entorno = os.environ if entorno is None else entorno
+    if entorno.get("FAROS_COMO_CASA") == "1" or db.es_la_casa(db_file):
+        return []
+    apagado = []
+    for var, que in (("FAROS_TIMBRE", "timbre"), ("FAROS_TELEGRAM", "Telegram"), ("FAROS_JOBS", "jobs programados")):
+        if var not in entorno:
+            entorno[var] = "0"
+            apagado.append(que)
+    return apagado
+
+
 def uvicorn_log_config() -> dict:
     """#436: el log de uvicorn (acceso incluido) no llevaba hora, y en un log compartido
     no se podía saber qué petición era de qué app ni de cuándo (L60). Misma hora
@@ -68,6 +86,12 @@ async def main(port: int, db_path: str | None):
     acl.harden_dir(DATA_DIR)  # #154: token, base y backups solo para el usuario, SYSTEM y Administradores
 
     conn = db.connect(db_path, house_migration_ok=True)  # #157: la casa solo la migra el daemon
+    db_file = conn.execute("PRAGMA database_list").fetchone()["file"]
+    apagado = apagar_salidas_si_copia(db_file)  # #1534: antes de que arranquen el scheduler y el bot
+    if apagado:
+        logging.getLogger("faros.daemon").warning(
+            "copia de la casa (%s): sin %s. FAROS_COMO_CASA=1 para encenderlo", db_file, ", ".join(apagado)
+        )
     from . import service
 
     orphans = service.recover_orphan_runs(conn)
@@ -82,7 +106,6 @@ async def main(port: int, db_path: str | None):
     try:  # Biblioteca (#850): recorrido al arrancar y cada hora, en su hilo y con su conexión
         from . import library
 
-        db_file = conn.execute("PRAGMA database_list").fetchone()["file"]
         barredor = library.Barredor(db_file)
         barredor.start()
     except Exception:

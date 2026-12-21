@@ -92,32 +92,26 @@ def test_weekday_validation(conn):
     assert t["weekday"] is None
 
 
-def test_weekday_agenda_projects_on_its_day_and_overdue_in_its_day(conn):
-    # semanal del viernes, estampada por última vez el 21-ago → vencida (28-ago) al
-    # mirar la semana 7-11 sep: se ve el VIERNES 11 como real vencida, no el lunes 7.
+def test_weekday_agenda_sale_en_su_dia(conn):
+    # #1512: cada día es una ficha. Una semanal anclada al viernes sale el viernes; la quincenal del lunes, en sus
+    # lunes desde su ancla. Lo vencido ya no se proyecta ni se apila: se queda «no cumplido» en su día (Pepe, 3-dic).
+    from faros import instancias
+
+    def desde(tid, hoy):
+        conn.execute("DELETE FROM ticket_instances WHERE template_id = ?", (tid,))
+        conn.execute("UPDATE tickets SET serie_desde = NULL WHERE id = ?", (tid,))
+        instancias.generar(conn, hoy)
+
     t = _recurrente(conn, "2026-08-21T09:00:00", 7, weekday=4, preferred_time="09:00", duration_min=60)
     assert t["next_due"] == "2026-08-28"
-    res = cal.occurrences(conn, "2026-09-07", "2026-09-11")
-    mine = [i for i in res["items"] if i["ticket_id"] == t["id"]]
-    assert [i["date"] for i in mine] == ["2026-09-11"]
-    assert mine[0]["ghost"] is False and mine[0]["overdue_since"] == "2026-08-28"
-    assert mine[0]["start"] == "09:00"
-    # quincenal del lunes vencida (finding bob T4.1): last_done viernes 21-ago → next_due
-    # lunes 31-ago; el paso de 14 cae el 14-sep, fuera de la semana 7-13 → se ve el LUNES 7
+    desde(t["id"], date(2026, 9, 7))
+    mine = [i for i in cal.occurrences(conn, "2026-09-07", "2026-09-11")["items"] if i["ticket_id"] == t["id"]]
+    assert [(i["date"], i["ghost"], i["start"]) for i in mine] == [("2026-09-11", False, "09:00")]
     q = _recurrente(conn, "2026-08-21T10:00:00", 14, title="Graph health", weekday=0, preferred_time="10:00")
     assert q["next_due"] == "2026-08-31"
-    res = cal.occurrences(conn, "2026-09-07", "2026-09-13")
-    qs = [i for i in res["items"] if i["ticket_id"] == q["id"]]
-    assert [(i["date"], i["ghost"], i.get("overdue_since")) for i in qs] == [("2026-09-07", False, "2026-08-31")]
-    # y en un rango de dos semanas: la vencida el 7 + la proyección quincenal del 14 como ghost
-    res = cal.occurrences(conn, "2026-09-07", "2026-09-20")
-    qs = [i for i in res["items"] if i["ticket_id"] == q["id"]]
-    assert [(i["date"], i["ghost"]) for i in qs] == [("2026-09-07", False), ("2026-09-14", True)]
-    # sin weekday, la vencida sigue apilándose al inicio del rango (comportamiento v3.1)
-    u = _recurrente(conn, "2026-08-21T09:00:00", 7, title="sin ancla", preferred_time="10:00")
-    res = cal.occurrences(conn, "2026-09-07", "2026-09-11")
-    theirs = [i for i in res["items"] if i["ticket_id"] == u["id"]]
-    assert theirs[0]["date"] == "2026-09-07" and theirs[0]["overdue_since"] == "2026-08-28"
+    desde(q["id"], date(2026, 8, 24))
+    qs = [i for i in cal.occurrences(conn, "2026-09-07", "2026-09-20")["items"] if i["ticket_id"] == q["id"]]
+    assert [(i["date"], i["ghost"]) for i in qs] == [("2026-09-14", False)]
 
 
 # ------------------------------------------------------------------ T1.3 rework ancla

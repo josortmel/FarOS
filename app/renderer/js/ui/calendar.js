@@ -133,12 +133,11 @@ export function rangeHasToday(view, iso) {
 
 export function initCalendar(h) {
   handlers = h;
-  initDay({ onOpen: h.onOpen, onSchedule: h.onSchedule, onStamp: h.onStamp, todayISO });
+  initDay({ onOpen: h.onOpen, onSchedule: h.onSchedule, todayISO });
   initWeek({ onOpen: h.onOpen, onSchedule: h.onSchedule, todayISO, onOpenDay: h.onOpenDay });
   initMonth({
     onOpen: h.onOpen,
     onSchedule: h.onSchedule,
-    onStamp: h.onStamp,
     todayISO,
     onOpenDay: h.onOpenDay,
     onSelectDay: h.onSelectDay,
@@ -216,6 +215,18 @@ export function renderCalendar(state, root = document.getElementById('cal-root')
     if (pick.value) handlers.onNavigate(pick.value);
   });
   bar.appendChild(pick);
+
+  /* c3 (#1515): «Nueva franja», a la derecha de la barra del calendario del Tablero (en la cabecera no
+     cabía: pisaba «Biblioteca» a 1440). El calendario de Agentes enseña jobs: ahí no va. */
+  if (root.id === 'cal-root' && handlers.onNuevaFranja) {
+    const nf = document.createElement('button');
+    nf.type = 'button';
+    nf.id = 'btn-franja';
+    nf.className = 'btn btn--ghost btn--sm cal__franja';
+    nf.textContent = 'Nueva franja';
+    nf.addEventListener('click', () => handlers.onNuevaFranja());
+    bar.appendChild(nf);
+  }
 
   root.appendChild(bar);
 

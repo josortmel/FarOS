@@ -18,9 +18,11 @@ import {
   getDrag,
   clearDropMarks,
   markPending,
+  canDrag,
+  isFranja,
 } from './calendar_day.js';
 
-let handlers = null; // { onOpen, onSchedule, onStamp, todayISO, onSelectDay(dateISO|null), onOpenDay(dateISO) }
+let handlers = null; // { onOpen, onSchedule, todayISO, onSelectDay(dateISO|null), onOpenDay(dateISO) }
 export function initMonth(h) {
   handlers = h;
 }
@@ -61,8 +63,7 @@ export function monthWeeks(year, month) {
 
 /* el punto de una ocurrencia: qué es y en qué estado */
 function dotClass(it) {
-  if (isClosed(it)) return 'closed';
-  if (it.ghost) return 'ghost';
+  if (isClosed(it) || it.estado === 'hecha') return 'closed';
   if (isOverdue(it)) return 'overdue';
   if (it.status === 'in_progress') return 'live';
   if (it.status === 'blocked') return 'blocked';
@@ -102,7 +103,8 @@ export function renderMonth(body, state, range) {
   }
   const anchor = new Date(state.calDate + 'T00:00:00');
   const weeks = monthWeeks(anchor.getFullYear(), anchor.getMonth());
-  const items = data.items ?? [];
+  /* c3: una franja es el fondo de una columna con horas; en el mes no es una tarea más */
+  const items = (data.items ?? []).filter((it) => !isFranja(it) && it.estado !== 'anulada');
   const byDay = new Map();
   for (const it of items) {
     if (!byDay.has(it.date)) byDay.set(it.date, []);
@@ -160,7 +162,6 @@ export function renderMonth(body, state, range) {
       .sort(
         (a, b) =>
           Number(isClosed(a)) - Number(isClosed(b)) ||
-          Number(a.ghost) - Number(b.ghost) ||
           (toMin(a.start) ?? -1) - (toMin(b.start) ?? -1) ||
           a.ticket_id - b.ticket_id,
       );
@@ -187,7 +188,7 @@ export function renderMonth(body, state, range) {
         .insertAdjacentHTML('beforeend', `<span class="day__chip-owner">${esc(it.owner ?? '')}</span>`);
       /* T3.3 (el dueño §2): desde la lista del día se arrastra a otro día de la rejilla —
          mismo contrato que Semana (recurrente: solo la próxima; programada: todo el día) */
-      if (!it.ghost && !isClosed(it)) makeDraggable(chip, it);
+      if (canDrag(it)) makeDraggable(chip, it);
       ul.appendChild(chip);
     }
     if (!list.length) ul.innerHTML = '<div class="pane__empty">Nada programado ni vencido este día.</div>';

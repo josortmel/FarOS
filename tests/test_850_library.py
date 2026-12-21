@@ -540,7 +540,10 @@ def test_interactivo_de_faro_se_publica_con_slug(mundo):
     assert fila["interactivo"] == 1 and fila["publicado"] == f"{i}-pagina-viva-nandu.html"
     assert (mundo.env.publicado_dir / fila["publicado"]).read_text(encoding="utf-8").count("<script>") == 1
     e = L.registrar(mundo.conn, mundo.ses / "s1" / "estatica.html", env=mundo.env)
-    assert mundo.conn.execute("SELECT publicado FROM library_items WHERE id=?", (e,)).fetchone()[0] is None
+    # #1541 (Pepe, 10-dic): el estático también se publica, con su propio slug
+    assert (
+        mundo.conn.execute("SELECT publicado FROM library_items WHERE id=?", (e,)).fetchone()[0] == f"{e}-estatica.html"
+    )
 
 
 def test_slug_solo_ascii_y_60_caracteres():
@@ -931,14 +934,19 @@ def test_bc3_la_copia_vieja_no_se_borra_si_el_registro_se_deshace(mundo, monkeyp
     assert _filas(mundo.conn, id=fila["id"])[0]["publicado"] == fila["publicado"]
 
 
-def test_bc3_dejar_de_ser_interactivo_borra_la_copia(mundo):
+def test_bc3_dejar_de_ser_interactivo_renueva_la_copia(mundo):
+    # #1541 (Pepe, 10-dic): un HTML sin script sigue siendo una página y se publica. Lo que este test cuidaba
+    # sigue: que no quede publicada la copia VIEJA (con su script) cuando el fichero cambia.
     fila = _viva(mundo)
     copia = mundo.env.publicado_dir / fila["publicado"]
     assert copia.is_file()
     f = mundo.ses / "s1" / "viva.html"
     f.write_text("<html><title>Página Viva ñandú</title><body>ya sin scripts</body></html>", encoding="utf-8")
     assert L.registrar(mundo.conn, f, env=mundo.env) == fila["id"]
-    assert not copia.exists() and _filas(mundo.conn, id=fila["id"])[0]["publicado"] is None
+    nueva = _filas(mundo.conn, id=fila["id"])[0]
+    assert nueva["interactivo"] == 0 and nueva["publicado"]
+    texto = (mundo.env.publicado_dir / nueva["publicado"]).read_text(encoding="utf-8")
+    assert "ya sin scripts" in texto and "<script>" not in texto
 
 
 def test_bc5_ruta_que_ya_no_pasa_permitida_pasa_a_ausente_enseguida(mundo):

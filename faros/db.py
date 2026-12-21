@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import os
 import sqlite3
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 from . import env as _env
@@ -45,7 +45,19 @@ def _fichero_db(d: Path) -> Path:
 DATA_DIR = _env.data_dir()
 DEFAULT_DB = _fichero_db(DATA_DIR)
 
-SCHEMA_VERSION = 20  # v20 (#1435, 2-dic): ticket_edits, el valor de antes y el de después de cada edición del título, la descripción o el criterio; v19 (#1346, 25-nov): la huella de las tareas con etiquetas en la misma línea se vuelve a tomar con la partición nueva, sin contar como cambio de criterio; v18 (#1346, 23-nov): tickets.piezas_huella, la huella del criterio en piezas al pasar a in_progress (y la de las que ya estaban en curso, al migrar); v17 (#1098, 18-nov): fuera la decisions_fts vieja y sus triggers (temporales de la v16), la vigentes usa los tramos sobre decisions_fts2 tras pasar el set ciego de Prima (70f0dc57); v16 (#1098, 18-nov, Prima): vuelve decisions_fts (title, context) al lado de la nueva, para que la vigentes de FarOS sea la de la 3.3.41 mientras el arreglo se mide a ciegas; v15 (#1098, 18-nov): decisions_fts2 indexa también la respuesta y su motivo; v14 (#1279, 17-nov): library_items.clase admite 'informe' (tabla reconstruida); v13 (#1078, 11-nov): credential_changes (quién cambió qué de una clave, nunca el valor); v12 (#919, 9-nov): decisions.superseded_by/supersede_kind/supersede_reason/marked_by/decidido_por/valid_until; v11 (#866, 4-nov): Biblioteca (library_items, library_links, library_fts), copia previa forzada; v10 (#666, 29-oct): las rechazadas no guardan fecha; v9 (#657, 22-oct): decision_history.surface; v8 (#377, 16-oct): ticket_history.provenance; v7 (#451, 8-oct): runs.verdict admite 'uncertain'; v6 (#460, 7-oct): credentials (Claves); v5 (T1.1, 7-sep): tickets.weekday
+
+def es_la_casa(db_file: str | os.PathLike) -> bool:
+    """#1534: ¿esta base es la de la casa de verdad (la de %LOCALAPPDATA% sin FAROS_HOME)? Una copia, una e2e o
+    una base de pruebas no lo es, aunque su FAROS_HOME la haga parecer la de por defecto."""
+    try:
+        return os.path.normcase(Path(db_file).resolve()) == os.path.normcase(
+            _fichero_db(_env.casa_por_defecto()).resolve()
+        )
+    except OSError:
+        return False
+
+
+SCHEMA_VERSION = 22  # v22 (#1547, 10-dic): tickets.autocompleta, la tarea que se repite y se completa sola al acabar su hora, sin verificación (Pepe: los descansos); v21 (#1505, 7-dic): las tareas que se repiten son PLANTILLAS con una ficha por día (ticket_instances y su historial); tickets.tipo (tarea | franja), dias_semana (máscara L-D), serie_desde (el ancla fija de la serie) y serie_hasta (dejar de repetirla); v20 (#1435, 2-dic): ticket_edits, el valor de antes y el de después de cada edición del título, la descripción o el criterio; v19 (#1346, 25-nov): la huella de las tareas con etiquetas en la misma línea se vuelve a tomar con la partición nueva, sin contar como cambio de criterio; v18 (#1346, 23-nov): tickets.piezas_huella, la huella del criterio en piezas al pasar a in_progress (y la de las que ya estaban en curso, al migrar); v17 (#1098, 18-nov): fuera la decisions_fts vieja y sus triggers (temporales de la v16), la vigentes usa los tramos sobre decisions_fts2 tras pasar el set ciego de Prima (70f0dc57); v16 (#1098, 18-nov, Prima): vuelve decisions_fts (title, context) al lado de la nueva, para que la vigentes de FarOS sea la de la 3.3.41 mientras el arreglo se mide a ciegas; v15 (#1098, 18-nov): decisions_fts2 indexa también la respuesta y su motivo; v14 (#1279, 17-nov): library_items.clase admite 'informe' (tabla reconstruida); v13 (#1078, 11-nov): credential_changes (quién cambió qué de una clave, nunca el valor); v12 (#919, 9-nov): decisions.superseded_by/supersede_kind/supersede_reason/marked_by/decidido_por/valid_until; v11 (#866, 4-nov): Biblioteca (library_items, library_links, library_fts), copia previa forzada; v10 (#666, 29-oct): las rechazadas no guardan fecha; v9 (#657, 22-oct): decision_history.surface; v8 (#377, 16-oct): ticket_history.provenance; v7 (#451, 8-oct): runs.verdict admite 'uncertain'; v6 (#460, 7-oct): credentials (Claves); v5 (T1.1, 7-sep): tickets.weekday
 
 # Definición v3 de las dos tablas que se RECONSTRUYEN al migrar desde v2
 # (SQLite no permite quitar NOT NULL con ALTER). Se usan tanto en SCHEMA
@@ -221,7 +233,12 @@ CREATE TABLE IF NOT EXISTS tickets (
   last_done_at       TEXT,
   created_by         TEXT NOT NULL,
   created_at         TEXT NOT NULL,
-  closed_at          TEXT
+  closed_at          TEXT,
+  tipo               TEXT NOT NULL DEFAULT 'tarea' CHECK (tipo IN ('tarea','franja')),
+  autocompleta       INTEGER NOT NULL DEFAULT 0,
+  dias_semana        TEXT,
+  serie_desde        TEXT,
+  serie_hasta        TEXT
 );
 
 CREATE TABLE IF NOT EXISTS ticket_history (
@@ -346,6 +363,45 @@ CREATE TABLE IF NOT EXISTS ticket_edits (
   despues    TEXT,
   changed_by TEXT NOT NULL,
   changed_at TEXT NOT NULL
+);
+
+-- v21 (#1505, encargo de Pepe del 3-dic, #1485): una FICHA por día de cada tarea que se repite. La plantilla es
+-- la fila de tickets. (template_id, fecha_plantilla) es único: el día que le dio la plantilla. La ficha puede
+-- estar en otra fecha (movida a mano). Una ficha quitada se ANULA y no se borra: si se borrara, el generador la
+-- volvería a crear. titulo/descripcion/criterio vacíos = los de la plantilla; rellenos = solo ese día.
+CREATE TABLE IF NOT EXISTS ticket_instances (
+  id              INTEGER PRIMARY KEY,
+  template_id     INTEGER NOT NULL REFERENCES tickets(id),
+  fecha_plantilla TEXT NOT NULL,
+  fecha           TEXT NOT NULL,
+  hora            TEXT,
+  duracion_min    INTEGER,
+  owner           TEXT,
+  titulo          TEXT,
+  descripcion     TEXT,
+  criterio        TEXT,
+  estado          TEXT NOT NULL DEFAULT 'pendiente'
+                  CHECK (estado IN ('pendiente','hecha','no_cumplida','anulada')),
+  tocada          INTEGER NOT NULL DEFAULT 0,
+  hecha_at        TEXT,
+  hecha_por       TEXT,
+  evidencia       TEXT,
+  creada_at       TEXT NOT NULL,
+  cambiada_at     TEXT,
+  cambiada_por    TEXT,
+  UNIQUE (template_id, fecha_plantilla)
+);
+CREATE INDEX IF NOT EXISTS ix_ticket_instances_fecha ON ticket_instances(fecha);
+
+-- v21: qué le pasó a cada ficha, quién y cuándo (append-only). antes/despues en JSON.
+CREATE TABLE IF NOT EXISTS ticket_instance_history (
+  id          INTEGER PRIMARY KEY,
+  instance_id INTEGER NOT NULL REFERENCES ticket_instances(id),
+  accion      TEXT NOT NULL,
+  antes       TEXT,
+  despues     TEXT,
+  por         TEXT NOT NULL,
+  at          TEXT NOT NULL
 );
 
 -- v3: bisagras. Opciones LITERALES en JSON [{label, text}], nunca A/B/C.
@@ -573,6 +629,13 @@ _ADDED_COLUMNS = {
         "verify_claimed_at": "TEXT",
         # v18 (#1346): huella del criterio en piezas al pasar a in_progress (JSON {etiqueta: sha256})
         "piezas_huella": "TEXT",
+        # v21 (#1505): plantilla + ficha por día
+        "tipo": "TEXT NOT NULL DEFAULT 'tarea' CHECK (tipo IN ('tarea','franja'))",
+        "dias_semana": "TEXT",
+        "serie_desde": "TEXT",
+        "serie_hasta": "TEXT",
+        # v22 (#1547): se completa sola al acabar su hora (una columna, sin reconstruir la tabla por el CHECK de tipo)
+        "autocompleta": "INTEGER NOT NULL DEFAULT 0",
     },
     # v4 (T5.6): nombres del registro MCP que usa el job (JSON lista)
     "agent_jobs": {
@@ -761,6 +824,7 @@ def _migrate(conn: sqlite3.Connection, path: Path | None, copia_hecha: bool = Fa
             _v17_sin_fts_vieja(conn)
             _v18_huella_en_curso(conn)
             _v19_huella_en_linea(conn)
+            _v21_series(conn)
             conn.execute(
                 "INSERT OR IGNORE INTO schema_version (version, applied_at) VALUES (?, ?)",
                 (SCHEMA_VERSION, datetime.now().isoformat(timespec="seconds")),
@@ -803,6 +867,7 @@ def _migrate(conn: sqlite3.Connection, path: Path | None, copia_hecha: bool = Fa
         _v17_sin_fts_vieja(conn)
         _v18_huella_en_curso(conn)
         _v19_huella_en_linea(conn)
+        _v21_series(conn)
         conn.execute(
             "INSERT OR IGNORE INTO schema_version (version, applied_at) VALUES (?, ?)",
             (SCHEMA_VERSION, datetime.now().isoformat(timespec="seconds")),
@@ -843,6 +908,20 @@ def _v18_huella_en_curso(conn) -> None:
             " VALUES (?, 'in_progress', 'in_progress', 'system', ?, ?)",
             (r["id"], ahora, f"[piezas] huella del criterio tomada al instalar la regla (#1346): {', '.join(h)}"),
         )
+
+
+def _v21_series(conn) -> None:
+    """v21 (#1505): cada tarea que se repite y sigue viva recibe su ancla fija (serie_desde), para que las fichas
+    salgan siempre en los mismos días aunque luego cambie last_done_at. Idempotente: no toca las que ya la tienen."""
+    from . import instancias
+
+    hoy = date.today()
+    for t in conn.execute(
+        "SELECT * FROM tickets WHERE cadence_days > 0 AND serie_desde IS NULL AND status NOT IN (%s)"
+        % ",".join("?" * len(instancias.CERRADOS)),
+        instancias.CERRADOS,
+    ).fetchall():
+        conn.execute("UPDATE tickets SET serie_desde = ? WHERE id = ?", (instancias.ancla(dict(t), hoy), t["id"]))
 
 
 def _v19_huella_en_linea(conn) -> None:
