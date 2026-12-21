@@ -24,3 +24,4 @@ next_due_override
 verify_level
 append_description  # #1435, update_ticket: añade al final de la descripción
 strict_mcp
+autocompleta  # #1547, update_ticket: la tarea que se repite se completa sola
