@@ -12,10 +12,11 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import time
 from datetime import datetime, timedelta
 
-from . import backup, notify, runner, service
+from . import backup, instancias, notify, runner, service
 from . import schedule as schedule_mod
 
 log = logging.getLogger("faros.scheduler")
@@ -44,10 +45,33 @@ def next_fire(schedule: dict, created_at: str, now: datetime) -> datetime | None
     return schedule_mod.next_fire(schedule, created_at, now)
 
 
+def once_lanzado(conn, job_id: int, run_at: datetime) -> bool:
+    """#1539 (10-dic, lo vio Prima): un «once» YA SE LANZÓ si tiene un run que empezó en su run_at o después. Antes
+    bastaba con cualquier run, así que un once que había corrido y al que se le cambiaba la hora no volvía a disparar
+    nunca, mientras get_job enseñaba esa hora. Es la regla de los dos: due_jobs y la next_fire de get_job."""
+    return (
+        conn.execute(
+            "SELECT 1 FROM runs WHERE job_id=? AND started_at >= ? LIMIT 1",
+            (job_id, run_at.isoformat(timespec="seconds")),
+        ).fetchone()
+        is not None
+    )
+
+
+def once_pendiente(conn, job_id: int, schedule: dict, now: datetime) -> datetime | None:
+    """La hora de un «once» que todavía va a disparar (aunque haya pasado, dentro de la gracia), o None."""
+    run_at = _parse_iso(schedule["run_at"])
+    if once_lanzado(conn, job_id, run_at) or now - run_at > timedelta(hours=MISSED_GRACE_H):
+        return None
+    return run_at
+
+
 def due_jobs(conn, now: datetime) -> list[dict]:
     """Jobs que deben lanzarse ahora. Puro sobre la DB — testeable con reloj falso.
     v3: el job es entidad propia (status active); el ticket vinculado es opcional
     y, si está cerrado, el job no se lanza."""
+    if os.environ.get("FAROS_JOBS", "1") == "0":
+        return []  # #1534: una copia de la casa no dispara los jobs (gastarían cuota por duplicado)
     rows = conn.execute(
         "SELECT j.*, t.status AS ticket_status, t.closed_at AS ticket_closed"
         " FROM agent_jobs j LEFT JOIN tickets t ON t.id = j.ticket_id"
@@ -70,8 +94,8 @@ def due_jobs(conn, now: datetime) -> list[dict]:
             run_at = _parse_iso(sched["run_at"])
             if run_at > now:
                 continue
-            if last_run is not None:
-                continue  # ya se lanzó
+            if once_lanzado(conn, job["id"], run_at):
+                continue  # ya se lanzó (#1539: en su hora o después; un run de antes de moverlo no cuenta)
             if now - run_at > timedelta(hours=MISSED_GRACE_H):
                 conn.execute(
                     "UPDATE agent_jobs SET enabled=0, status='paused', updated_at=? WHERE id=?",
@@ -225,6 +249,20 @@ async def scheduler_loop(conn, emit=None, stop_event: asyncio.Event | None = Non
                 )
             except Exception:
                 log.exception("backup diario falló — sigo vivo")
+            # #1512: las fichas por día, con el mismo pulso (idempotente: repetirlo el mismo día no hace nada).
+            try:
+                fichas = instancias.tick(conn, datetime.now().date())
+                if fichas["generadas"] or fichas["cerradas"]:
+                    log.info("fichas: %s generadas, %s no cumplidas", fichas["generadas"], fichas["cerradas"])
+            except Exception:
+                log.exception("fichas por día: el tick falló — sigo vivo")
+        try:
+            # #1547: las que se completan solas, en cada vuelta (cada 30 s), no solo en el tick de cada hora
+            auto = instancias.autocompletar(conn, datetime.now())
+            if auto:
+                log.info("fichas: %s completadas solas al acabar su hora", auto)
+        except Exception:
+            log.exception("fichas que se completan solas: falló — sigo vivo")
         try:
             for job in due_jobs(conn, datetime.now()):
                 log.info("lanzando job #%s (ticket #%s) por schedule", job["id"], job["ticket_id"])

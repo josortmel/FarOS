@@ -31,8 +31,22 @@ _EN_LINEA = re.compile(r"(?<=[.;])[ \t]+(?=" + _FORMA_ETIQUETA + ")")
 # Para el aviso: lo que tiene forma de etiqueta y se ha quedado dentro de una pieza.
 _ESCONDIDA = re.compile(r"(?<![\w#])" + _FORMA_ETIQUETA)
 # Una referencia que se puede abrir (propuesta de Prima, paper 2611.18471): de momento solo avisa.
+# #1432 (candidata de Prima en #1417, más los ids de carrera): fuera «palabra.algo», por donde se colaban «80.000»,
+# «v1.3.2», «3.3.33» o «time.sleep»; un fichero tiene que llevar una extensión conocida, y un sha, al menos una cifra.
+_EXTENSIONES = (
+    r"md|py|json|jsonl|txt|csv|tsv|html?|js|mjs|ts|tsx|css|sql|ya?ml|toml|log|png|jpe?g|webp|gif|svg|pdf|sh|ps1|cmd|bat"
+    r"|zip|tar|gz|db|sqlite|ipynb|docx|xlsx|pptx|epub|opf|mp4|wav|mp3"  # gif, epub y opf: #1432, en las 72 de noviembre
+)
 _REFERENCIA = re.compile(
-    r"(?:https?://\S+|#\d+|\b[0-9a-f]{7,40}\b|\b[0-9a-f]{8}-[0-9a-f]{4}-|[A-Za-z]:[\\/]\S+|(?:^|\s)[~.]?/\S+|\S+\.\w{1,5}\b)",
+    r"(?:https?://\S+"  # URL
+    r"|#\d+"  # #tarea
+    r"|\b(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b"  # sha o id corto, con al menos una cifra («defaced» no cuenta)
+    r"|\b[0-9a-f]{8}-[0-9a-f]{4}-"  # uuid
+    r"|\b[a-z]+-\d{4}-[0-9a-f]{2}\b"  # id de carrera de un agente lanzado (fiel-1008-93, executor-1600-97)
+    r"|[A-Za-z]:[\\/]\S+"  # ruta de Windows
+    r"|(?:^|\s)[~.]?/\S+"  # ruta de Unix
+    r"|\b[\w\-]+(?:\.[\w\-]+)+/\S+"  # dominio con ruta y sin https:// (github.com/...)
+    r"|[\w.\-/\\*]+\.(?:" + _EXTENSIONES + r")\b)",  # fichero con extensión conocida (también con comodín)
     re.I,
 )
 

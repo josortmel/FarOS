@@ -787,6 +787,138 @@ def create_app(conn, bus: EventBus | None = None, biblioteca=None) -> FastAPI:
         bus.emit("ticket.updated", {"ticket_id": ticket_id})
         return res
 
+    # ------------------------------------------------------------ fichas por día (#1512, c2 de #1485)
+
+    from . import instancias as fichas_mod
+
+    def _quien(body: dict) -> str:
+        agent = body.get("agent")
+        if not agent:
+            raise s.TicketError("falta agent", field="agent", code="request.agent_required")
+        s._validate_agent(agent)
+        return agent
+
+    def _ficha(fn, *args, **kw):
+        try:
+            return fn(*args, **kw)
+        except fichas_mod.FichaError as e:
+            raise s.TicketError(str(e), code="ficha.invalid") from e
+
+    def _plantilla_tocable(agent: str, tid: int) -> None:
+        t = s._get(conn, tid)
+        if not t["cadence_days"]:
+            raise s.TicketError(f"#{tid} no es una tarea que se repite", field="ticket_id")
+        if t["tipo"] == "franja":
+            s._puede_franja(agent, t["owner"])
+
+    @app.get("/api/fichas", dependencies=dep)
+    async def fichas_list(
+        from_: str | None = Query(None, alias="from"), to: str | None = None, owner: str | None = None
+    ):
+        if not from_ or not to:
+            raise s.TicketError("fichas requiere from y to (YYYY-MM-DD)")
+        return fichas_mod.fichas(conn, from_, to, owner=owner)
+
+    @app.patch("/api/fichas/{iid}", dependencies=dep)
+    async def ficha_cambiar(iid: int, body: dict):
+        """Cambiar SOLO este día: fecha, hora, duracion_min, owner, titulo, descripcion, criterio."""
+        agent = _quien(body)
+        f = _ficha(fichas_mod.una, conn, iid)
+        _plantilla_tocable(agent, f["template_id"])
+        if body.get("owner"):
+            s._validate_agent(body["owner"])
+        campos = {k: body[k] for k in fichas_mod.CAMPOS_DIA if k in body}
+        _ficha(fichas_mod.cambiar_dia, conn, iid, agent, **campos)
+        bus.emit("ticket.updated", {"ticket_id": f["template_id"]})
+        return fichas_mod.una(conn, iid)
+
+    @app.post("/api/fichas/{iid}/completar", dependencies=dep)
+    async def ficha_completar(iid: int, body: dict):
+        """Hecha: antes de su día, en su día o tarde (desde no cumplida, con su hora real)."""
+        agent = _quien(body)
+        _ficha(fichas_mod.completar, conn, iid, agent, evidencia=body.get("evidencia"))
+        f = fichas_mod.una(conn, iid)
+        bus.emit("ticket.updated", {"ticket_id": f["template_id"]})
+        return f
+
+    @app.post("/api/fichas/{iid}/desmarcar", dependencies=dep)
+    async def ficha_desmarcar(iid: int, body: dict):
+        """#1558, «No la hice»: una hecha SOLA vuelve a pendiente (su rato no ha acabado) o a no cumplida. Una
+        hecha a mano es historial: 400."""
+        agent = _quien(body)
+        f = _ficha(fichas_mod.una, conn, iid)
+        _plantilla_tocable(agent, f["template_id"])
+        _ficha(fichas_mod.desmarcar, conn, iid, agent)
+        bus.emit("ticket.updated", {"ticket_id": f["template_id"]})
+        return fichas_mod.una(conn, iid)
+
+    @app.post("/api/fichas/{iid}/anular", dependencies=dep)
+    async def ficha_anular(iid: int, body: dict):
+        """«Quitar este día» (no se borra, para que el generador no la vuelva a crear)."""
+        agent = _quien(body)
+        f = _ficha(fichas_mod.una, conn, iid)
+        _plantilla_tocable(agent, f["template_id"])
+        _ficha(fichas_mod.anular, conn, iid, agent)
+        bus.emit("ticket.updated", {"ticket_id": f["template_id"]})
+        return fichas_mod.una(conn, iid)
+
+    @app.post("/api/plantillas/{tid}/aplicar", dependencies=dep)
+    async def plantilla_aplicar(tid: int, body: dict):
+        """«Del día X en adelante»: {desde, cambios: {preferred_time, duration_min, owner, title, description,
+        verify_criteria}, dry_run}. En seco devuelve la cuenta (cambian / se quedan) sin tocar nada."""
+        agent = _quien(body)
+        _plantilla_tocable(agent, tid)
+        if not body.get("desde"):
+            raise s.TicketError("falta desde (YYYY-MM-DD)", field="desde")
+        cambios = body.get("cambios") or {}
+        if cambios.get("owner"):
+            s._validate_agent(cambios["owner"])
+        res = _ficha(
+            fichas_mod.aplicar_plantilla, conn, tid, cambios, body["desde"], agent, dry_run=bool(body.get("dry_run"))
+        )
+        if not body.get("dry_run"):
+            bus.emit("ticket.updated", {"ticket_id": tid})
+        return res
+
+    @app.post("/api/plantillas/{tid}/terminar", dependencies=dep)
+    async def plantilla_terminar(tid: int, body: dict):
+        """«Dejar de repetirla del día X en adelante»; las hechas y las no cumplidas se quedan."""
+        agent = _quien(body)
+        _plantilla_tocable(agent, tid)
+        if not body.get("desde"):
+            raise s.TicketError("falta desde (YYYY-MM-DD)", field="desde")
+        res = _ficha(fichas_mod.terminar_plantilla, conn, tid, body["desde"], agent, dry_run=bool(body.get("dry_run")))
+        if not body.get("dry_run"):
+            bus.emit("ticket.updated", {"ticket_id": tid})
+        return res
+
+    @app.post("/api/franjas", dependencies=dep)
+    async def franja_crear(body: dict):
+        """Un espacio reservado que se repite: {owner, titulo, hora, duracion_min, dias_semana, desde, hasta}."""
+        agent = _quien(body)
+        res = s.crear_franja(
+            conn,
+            agent,
+            body.get("owner") or agent,
+            body.get("titulo") or "",
+            body.get("hora"),
+            duracion_min=body.get("duracion_min") or 60,
+            dias_semana=body.get("dias_semana") or "1111100",
+            desde=body.get("desde"),
+            hasta=body.get("hasta"),
+        )
+        bus.emit("ticket.created", {"ticket_id": res["id"]})
+        return res
+
+    @app.post("/api/franjas/{tid}/borrar", dependencies=dep)
+    async def franja_borrar(tid: int, body: dict):
+        """Borrar una franja desde un día (hoy si no se dice); lo de antes se queda."""
+        agent = _quien(body)
+        res = s.borrar_franja(conn, agent, tid, desde=body.get("desde"), dry_run=bool(body.get("dry_run")))
+        if not body.get("dry_run"):
+            bus.emit("ticket.updated", {"ticket_id": tid})
+        return res
+
     # ------------------------------------------------------------ búsqueda global (v3, T3.9)
 
     from . import search as search_mod

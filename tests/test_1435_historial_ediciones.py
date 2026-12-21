@@ -86,7 +86,7 @@ def test_append_description_vacio_se_rechaza(conn):
 
 def test_esquema_20_crea_la_tabla():
     c = db.connect(":memory:")
-    assert db.SCHEMA_VERSION == 20
+    assert db.SCHEMA_VERSION >= 20  # la tabla existe desde la v20 (#1505 subió a la v21)
     assert c.execute("SELECT 1 FROM sqlite_master WHERE name='ticket_edits'").fetchone()
     c.close()
 

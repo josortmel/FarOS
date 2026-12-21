@@ -166,6 +166,8 @@ def franjas(conn, desde: datetime, hasta: datetime) -> dict[str, list[dict]]:
     for it in agenda.occurrences(conn, dia, dia)["items"]:
         if it.get("all_day") or not it.get("start") or it.get("date") != dia or it.get("status") in CERRADAS:
             continue
+        if it.get("estado") in ("hecha", "no_cumplida"):
+            continue  # #1512: una ficha hecha antes de su hora, o una no cumplida movida a hoy, no suena
         inicio = datetime.fromisoformat(f"{dia}T{it['start']}")
         if not (desde < inicio <= hasta):
             continue
@@ -349,6 +351,7 @@ class Timbre:
             if nuevos:
                 pendientes[agente] = nuevos
         # Tiempo libre: solo si TODO lo que suena a la vez es descanso (si coincide con trabajo, manda el aviso normal).
+        # #1512: una ficha de tipo «franja» es descanso por sí misma; la lista de la configuración sigue valiendo.
         from . import settings
 
         libre = settings.get(conn, "timbre_tiempo_libre") or {}
@@ -357,7 +360,7 @@ class Timbre:
         libres = {
             agente: texto_libre(textos.get(agente))
             for agente, items in pendientes.items()
-            if ids_libres and all(i["ticket_id"] in ids_libres for i in items)
+            if all(i["ticket_id"] in ids_libres or i.get("tipo") == "franja" for i in items)
         }
         return {"ahora": ahora, "pendientes": pendientes, "libres": libres}
 

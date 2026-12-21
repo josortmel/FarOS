@@ -1041,6 +1041,10 @@ textarea:focus-visible {
     transform var(--t-med) var(--ease-out),
     opacity var(--t-med) var(--ease-out);
 }
+/* el panel coge el foco al abrir (tabindex=-1) para que el Tab siga dentro; él no es un control */
+.panel:focus {
+  outline: none;
+}
 .panel.is-open {
   transform: translateX(0);
   opacity: 1;
@@ -1423,6 +1427,8 @@ textarea:focus-visible {
   font-size: var(--text-small);
   color: var(--color-text-soft);
   line-height: 1.45;
+  /* una ruta larga de evidencia no tiene dónde partirse: se salía 15 px del panel en escritorio */
+  overflow-wrap: anywhere;
 }
 /* #698: desde dónde se decidió, una etiqueta junto al evento; «sin superficie» con borde discontinuo */
 .hist__surface {
@@ -2421,14 +2427,6 @@ body.is-dragging-cal .week__band.is-empty {
 .day__ev.is-overdue {
   border-left-color: var(--color-danger);
 }
-.day__ev.is-ghost {
-  background: transparent;
-  border: 1px dashed var(--color-rule-strong);
-  border-left: 3px dashed var(--stripe);
-  box-shadow: none;
-  opacity: 0.8;
-  cursor: default;
-}
 .day__ev.is-dragging,
 .day__chip.is-dragging {
   opacity: 0.35;
@@ -2661,104 +2659,6 @@ body.is-dragging-cal .week__mini {
   box-shadow: var(--shadow-card);
 }
 
-/* T2.9 — acciones de recurrente en la ocurrencia real */
-.day__acts {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.25rem 0.4rem;
-  margin-top: 0.4rem;
-}
-.day__act {
-  font-family: var(--font-mono);
-  font-size: var(--text-meta);
-  padding: 0.15rem 0.45rem;
-  border-radius: 4px;
-  border: 1px solid var(--color-rule-strong);
-  color: var(--color-text-soft);
-  background: var(--color-card);
-  cursor: pointer;
-  transition:
-    background var(--t-fast) var(--ease-out),
-    color var(--t-fast) var(--ease-out);
-}
-.day__act:hover {
-  background: var(--color-text);
-  color: var(--color-bg);
-  border-color: var(--color-text);
-}
-.day__act--stamp {
-  color: var(--color-ok);
-  border-color: var(--color-ok);
-  font-weight: 700;
-}
-.day__act--stamp:hover {
-  background: var(--color-ok);
-  color: var(--color-bg);
-}
-.day__act-form {
-  flex-basis: 100%;
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-  margin-top: 0.2rem;
-}
-.day__act-form input {
-  padding: 0.25rem 0.4rem;
-  border: 1px solid var(--color-rule-strong);
-  border-radius: 4px;
-  background: var(--color-card);
-  color: var(--color-text);
-  font: inherit;
-  font-family: var(--font-mono);
-  font-size: var(--text-meta);
-}
-.day__act-form .hint {
-  margin: 0;
-  font-size: var(--text-meta);
-}
-/* T2.2-B: el menú de la recurrente era un tapón dentro de su propia tarjeta (absolute
-   + bottom + fondo opaco + flex-wrap: en columna estrecha envolvía a tres filas y tapaba
-   el título y el estado que la tarjeta existía para enseñar). Ahora es un popover BAJO
-   la tarjeta: no ocupa el presupuesto de la caja y solo aparece con hover o foco. */
-.day__ev .day__acts {
-  position: absolute;
-  left: -1px;
-  top: calc(100% + 3px);
-  min-width: calc(100% + 2px);
-  margin: 0;
-  padding: 0.35rem 0.4rem;
-  width: max-content;
-  max-width: 15rem;
-  background: var(--color-card);
-  border: 1px solid var(--color-rule-strong);
-  border-radius: 6px;
-  box-shadow: var(--shadow-lift);
-  opacity: 0;
-  visibility: hidden;
-  pointer-events: none;
-  transition: opacity var(--t-fast) var(--ease-out);
-}
-.day__ev:hover,
-.day__ev:focus-within {
-  overflow: visible;
-  z-index: 20;
-}
-.day__ev:hover .day__acts,
-.day__ev:focus-within .day__acts {
-  opacity: 1;
-  visibility: visible;
-  pointer-events: auto;
-}
-.day__ev .day__act-form {
-  background: var(--color-card);
-}
-@media (prefers-reduced-motion: reduce) {
-  .day__ev .day__acts {
-    transition: none;
-  }
-}
-
 /* chip de la banda: la misma tarjeta, sin hora */
 .day__chip {
   background: var(--color-card);
@@ -2779,14 +2679,6 @@ body.is-dragging-cal .week__mini {
 }
 .day__chip.is-overdue {
   border-left-color: var(--color-danger);
-}
-.day__chip.is-ghost {
-  background: transparent;
-  border: 1px dashed var(--color-rule-strong);
-  border-left: 3px dashed var(--stripe);
-  box-shadow: none;
-  opacity: 0.8;
-  cursor: default;
 }
 .day__chip-title {
   font-size: var(--text-small);
@@ -2961,18 +2853,6 @@ body.is-dragging-cal .week__mini {
 }
 .week__mini.is-overdue {
   border-left-color: var(--color-danger);
-}
-.week__mini.is-ghost {
-  background: transparent;
-  border: 1px dashed var(--color-rule-strong);
-  border-left: 3px dashed var(--stripe);
-  box-shadow: none;
-  opacity: 0.75;
-  cursor: default;
-}
-.week__mini.is-ghost .week__mini-title {
-  color: var(--color-text-mute);
-  font-weight: 500;
 }
 .week__mini.is-dragging {
   opacity: 0.35;
@@ -3300,10 +3180,6 @@ body.is-dragging-cal .week__mini {
 }
 .month__dot--blocked {
   background: var(--color-block);
-}
-.month__dot--ghost {
-  background: transparent;
-  border: 1.5px dashed var(--color-rule-strong);
 }
 .month__dot--closed {
   background: transparent;
@@ -7093,4 +6969,811 @@ body.lupa-on {
   .creds__cambios-h::before {
     transition: none;
   }
+}
+
+/* ============================================================
+   c3 · tareas que se repiten (#1515, boceto de Lienzo aprobado el 7-dic)
+   Cada día (ficha) se ve por sí mismo: un estado por color. El color de
+   la tarjeta sigue siendo el del PROYECTO (--stripe); el estado lo dicen
+   el fondo, el filete y una palabra. La franja es el fondo de la columna.
+   ============================================================ */
+.ico {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vertical-align: -2px;
+}
+.day__ev-time .ico,
+.day__chip-title .ico,
+.week__mini-title .ico {
+  width: 12px;
+  height: 12px;
+  margin-right: 0.3em;
+  color: var(--color-text-mute);
+  align-self: flex-start;
+  margin-top: 0.2em;
+}
+.week__mini-title > span:not(.week__dot) {
+  min-width: 0; /* c3: el título cede antes que el icono y el glifo del día */
+}
+
+/* hecha: fondo bg-warm, filete ok y «Hecha» */
+.is-ficha.is-hecha {
+  background: var(--color-bg-warm);
+  border-left-color: var(--color-ok);
+}
+.is-ficha.is-hecha .day__status {
+  color: var(--color-ok);
+  font-weight: 600;
+}
+.day__ev.is-ficha.is-hecha .day__ev-title,
+.week__mini.is-ficha.is-hecha .week__mini-title {
+  color: var(--color-text-soft);
+}
+/* hecha tarde: el verde, con un filete interior rojo */
+.is-ficha.is-hecha.is-tarde {
+  box-shadow:
+    var(--shadow-card),
+    inset 0 0 0 1.5px var(--color-danger);
+}
+/* #1547 hecha SOLA al acabar su hora: el estado de hecha, pero sin verde (ni filete ok ni glifo ok):
+   lo verde quiere decir que alguien lo hizo (Lienzo, 10-dic) */
+.is-ficha.is-hecha.is-sola {
+  border-left-color: var(--color-rule-strong);
+}
+.is-ficha.is-hecha.is-sola .day__status {
+  color: var(--color-text-mute);
+  font-weight: 400;
+}
+/* no cumplida: danger-wash, filete danger. Se queda en su día */
+.is-ficha.is-miss {
+  background: var(--color-danger-wash);
+  border-left-color: var(--color-danger);
+}
+.is-ficha.is-miss .day__status {
+  color: var(--color-danger);
+  font-weight: 600;
+}
+/* movida a mano: sombra lift y «era 17:15» */
+.is-ficha.is-moved {
+  box-shadow: var(--shadow-lift);
+}
+.is-ficha.is-moved .day__status {
+  color: var(--color-orange-deep);
+  font-weight: 600;
+}
+.is-ficha.is-hecha.is-tarde.is-moved {
+  box-shadow:
+    var(--shadow-lift),
+    inset 0 0 0 1.5px var(--color-danger);
+}
+.glyph {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  margin: 0.2em 0.3em 0 0;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.glyph--hecha {
+  color: var(--color-ok);
+}
+.glyph--sola {
+  color: var(--color-text-mute);
+}
+.glyph--miss,
+.glyph--tarde {
+  color: var(--color-danger);
+}
+.glyph--tarde {
+  stroke-width: 2.2;
+}
+/* sin dueño: borde discontinuo y «de quién la coja». El color (filete) no se toca: es el del proyecto */
+.is-sin-dueno {
+  outline: 1.5px dashed var(--color-rule-strong);
+  outline-offset: -1.5px;
+}
+.badge--anyone {
+  color: var(--color-text-soft);
+  border: 1px dashed var(--color-rule-strong);
+  background: transparent;
+}
+/* el hueco que dejó el día movido: solo un trazo */
+.was-slot {
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  border: 1.5px dashed var(--color-orange-muted);
+  border-radius: 6px;
+  z-index: 1;
+  pointer-events: none;
+}
+
+/* la FRANJA: fondo del carril, no objeto. Sin sombra, sin filete de color, sin estado */
+.day__franja {
+  position: absolute;
+  left: 0;
+  right: 0;
+  z-index: 1;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 3px 8px;
+  overflow: hidden;
+  background: var(--color-franja);
+  border-top: 1px solid var(--color-rule-strong);
+  border-bottom: 1px solid var(--color-rule-strong);
+  color: var(--color-franja-text);
+  font-family: var(--font-body);
+  font-size: var(--text-small);
+  line-height: 1.25;
+  cursor: pointer;
+}
+.day__franja.is-tall {
+  padding-top: 6px;
+}
+.day__franja .ico {
+  width: 13px;
+  height: 13px;
+  margin-top: 1px;
+}
+.day__franja-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.day__franja-time {
+  font-family: var(--font-mono);
+  font-size: var(--text-meta);
+  font-variant-numeric: tabular-nums;
+}
+.day__franja:hover {
+  color: var(--color-text);
+}
+.day__franja:focus-visible {
+  outline: 2px solid var(--color-orange-deep);
+  outline-offset: -2px;
+}
+/* lo que cae encima va por delante; durante un arrastre, la franja no se lleva el puntero */
+body.is-dragging-cal .day__franja {
+  pointer-events: none;
+}
+
+/* ---------- el aviso con enlace (tras arrastrar un día) ---------- */
+.toast--link {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+.toast__link {
+  pointer-events: auto;
+  padding: 0;
+  font: inherit;
+  font-weight: 600;
+  color: var(--color-orange-bright);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+:root[data-theme='dark'] .toast__link {
+  /* en oscuro el aviso es claro: el naranja brillante no llega a 4.5:1; el enlace se distingue por el
+     subrayado y el peso, con el color del texto del aviso */
+  color: var(--color-bg);
+}
+.toast__link:focus-visible {
+  outline: 2px solid var(--color-orange-bright);
+  outline-offset: 2px;
+}
+
+/* ---------- la ficha: píldora, selector, campos ---------- */
+.ficha__kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--color-bg-warm);
+  color: var(--color-text-soft);
+  font-family: var(--font-body);
+  font-size: var(--text-small);
+  font-weight: 600;
+}
+.ficha__kind--franja {
+  background: var(--color-franja);
+  color: var(--color-franja-text);
+  box-shadow: inset 0 0 0 1px var(--color-rule-strong);
+}
+.panel.panel--franja,
+.panel.panel--franja .panel__head {
+  background: var(--color-bg-warm);
+}
+/* la ficha de una franja solo dice la hora, de quién es y cómo moverla: sin estado ni historia de flujo */
+.panel.panel--franja .panel__change,
+.panel.panel--franja .panel__facts {
+  display: none;
+}
+.ficha-rep {
+  font-family: var(--font-body);
+  font-size: var(--text-body);
+  color: var(--color-text);
+}
+.seg {
+  display: flex;
+  gap: 3px;
+  padding: 3px;
+  margin: 0 0 var(--sp-4);
+  background: var(--color-bg-well);
+  border-radius: 10px;
+  box-shadow: inset 0 0 0 1px var(--color-rule);
+}
+.seg button {
+  flex: 1 1 0;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--color-text-soft);
+  font: inherit;
+  font-size: var(--text-body);
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+  transition:
+    background var(--t-fast) var(--ease-out),
+    color var(--t-fast) var(--ease-out);
+}
+.seg button:not(.on):hover {
+  color: var(--color-text);
+}
+.seg .on {
+  background: var(--color-card);
+  color: var(--color-text);
+  box-shadow: var(--shadow-card);
+}
+.seg .on--all {
+  background: var(--color-text);
+  color: var(--color-bg);
+}
+.seg button:focus-visible {
+  outline: 2px solid var(--color-orange-deep);
+  outline-offset: 1px;
+}
+.seg__short {
+  display: none;
+}
+/* skeleton con la forma final (selector + campos) mientras llegan los días */
+.seg--skel span,
+.ff--skel span {
+  flex: 1;
+  height: 36px;
+  border-radius: 8px;
+  background: var(--color-bg-warm);
+  animation: skel-pulse 1.2s var(--ease-inout) infinite alternate;
+}
+.ff--skel span {
+  height: 38px;
+}
+@keyframes skel-pulse {
+  from {
+    opacity: 0.55;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .seg--skel span,
+  .ff--skel span,
+  .strip--skel {
+    animation: none;
+  }
+}
+.ff {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 0 12px;
+  font-size: var(--text-body);
+}
+.ff > label,
+.ff > .ff__label {
+  width: 78px;
+  flex: none;
+  color: var(--color-text-mute);
+}
+.ff--top {
+  align-items: flex-start;
+}
+.ff--top > label {
+  padding-top: 8px;
+}
+.ficha-rep .in,
+.nf .in {
+  min-width: 0;
+  flex: 1;
+  padding: 8px 11px;
+  border: 1px solid var(--color-rule-strong);
+  border-radius: 8px;
+  background: var(--color-card);
+  color: var(--color-text);
+  font: inherit;
+  font-size: var(--text-body);
+}
+.ficha-rep .in:focus-visible,
+.nf .in:focus-visible {
+  outline: 2px solid var(--color-orange-deep);
+  outline-offset: 1px;
+}
+.ficha-rep .in[disabled] {
+  background: var(--color-bg-warm);
+  color: var(--color-text-soft);
+}
+.in--area {
+  min-height: 58px;
+  line-height: 1.4;
+  resize: vertical;
+}
+.ficha-rep .in--time,
+.nf .in--time {
+  flex: none;
+  width: 8.5em; /* cabe «04:30 p. m.» si el sistema va en 12 h */
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.ficha-rep .in--date {
+  flex: none;
+  width: auto;
+  font-family: var(--font-mono);
+}
+.in--static {
+  border-style: dashed;
+  color: var(--color-text-soft);
+}
+.in--edited {
+  border-color: var(--color-orange-muted);
+  box-shadow: 0 0 0 2px var(--color-orange-wash);
+}
+.in-was .was {
+  font-family: var(--font-mono);
+  color: var(--color-text-mute);
+}
+.dash {
+  color: var(--color-text-mute);
+}
+.ficha__note {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--color-orange-wash);
+  color: var(--color-text);
+  font-size: var(--text-body);
+  line-height: 1.4;
+}
+.ficha__note .ico {
+  margin-top: 3px;
+  color: var(--color-orange-deep);
+}
+.ficha-rep .link,
+.nf__bar .link {
+  padding: 0;
+  font: inherit;
+  font-weight: 600;
+  color: var(--color-orange-deep);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.ficha-rep .link--danger {
+  color: var(--color-danger);
+}
+.ficha__when {
+  margin: 0 0 12px;
+  font-family: var(--font-mono);
+  font-size: var(--text-body);
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text);
+}
+.ficha__plain {
+  max-width: 52ch;
+  margin: 0 0 4px;
+  font-size: var(--text-body);
+  line-height: 1.45;
+  color: var(--color-text-soft);
+}
+.ficha-rep__estado {
+  margin: 0 0 14px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border-left: 3px solid currentColor;
+  font-weight: 600;
+}
+.ficha-rep__estado.is-hecha {
+  color: var(--color-ok);
+  background: var(--color-ok-wash);
+}
+.ficha-rep__estado.is-sola {
+  color: var(--color-text-soft);
+  background: var(--color-bg-warm);
+  border-left-color: var(--color-rule-strong);
+  font-weight: 400;
+}
+/* «Se marcará hecha sola a las 12:30» (pendiente con autocompleta), bajo la hora */
+.ficha-rep__auto {
+  margin: -6px 0 12px;
+  padding-left: 90px; /* debajo del campo, no de la etiqueta (78 + 12) */
+  color: var(--color-text-mute);
+  font-size: var(--text-small);
+}
+.ficha-rep__estado.is-tarde,
+.ficha-rep__estado.is-miss {
+  color: var(--color-danger);
+  background: var(--color-danger-wash);
+}
+.ficha-rep__err {
+  margin: 0 0 8px;
+  color: var(--color-danger);
+  font-weight: 600;
+}
+.ficha-rep__empty {
+  margin: 0;
+  color: var(--color-text-soft);
+  font-family: var(--font-body);
+  font-size: var(--text-body);
+}
+.ficha-rep .acts,
+.nf .acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 16px;
+}
+.ficha-rep .btn,
+.nf .btn {
+  font-size: var(--text-body);
+  font-weight: 600;
+  border-radius: 8px;
+  padding: 8px 14px;
+}
+.btn--ok {
+  background: var(--color-ok);
+  border: 1px solid var(--color-ok);
+  color: var(--color-bg);
+}
+.btn--ok:hover {
+  background: var(--color-text);
+  border-color: var(--color-text);
+}
+.btn--main {
+  background: var(--color-orange-deep);
+  border: 1px solid var(--color-orange-deep);
+  color: var(--color-bg);
+}
+.btn--main:hover {
+  background: var(--color-text);
+  border-color: var(--color-text);
+}
+.btn--danger-fill {
+  background: var(--color-danger);
+  border: 1px solid var(--color-danger);
+  color: var(--color-bg);
+}
+.btn--danger-fill:hover {
+  background: var(--color-text);
+  border-color: var(--color-text);
+}
+.ficha-rep .scope,
+.nf .scope {
+  margin: 10px 0 0;
+  font-size: var(--text-small);
+  color: var(--color-text-mute);
+}
+.confirm {
+  margin: 4px 0 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--color-danger-wash);
+  font-size: var(--text-body);
+  line-height: 1.45;
+  color: var(--color-text);
+}
+
+/* ---------- la tira de las próximas cuatro semanas ---------- */
+.strip-label {
+  margin: 14px 0 6px;
+  font-size: var(--text-small);
+  font-weight: 600;
+  color: var(--color-text-soft);
+}
+.strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px 14px;
+}
+.strip--skel {
+  height: 64px;
+  border-radius: 6px;
+  background: var(--color-bg-warm);
+  animation: skel-pulse 1.2s var(--ease-inout) infinite alternate;
+}
+.wk {
+  display: grid;
+  grid-template-columns: repeat(var(--cols, 5), minmax(0, 1fr));
+  gap: 3px;
+}
+.wk__lbl {
+  grid-column: 1 / -1;
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+  color: var(--color-text-mute);
+}
+.d {
+  aspect-ratio: 1;
+  position: relative;
+  border-radius: 3px;
+  border: 1.5px solid var(--color-rule-strong);
+  background: var(--color-card);
+}
+.d--none {
+  border-style: dotted;
+  border-color: var(--color-rule);
+  background: transparent;
+}
+.d--done {
+  background: var(--color-ok);
+  border-color: var(--color-ok);
+}
+.d--miss {
+  background: var(--color-danger);
+  border-color: var(--color-danger);
+}
+.d--moved {
+  border-color: var(--color-orange-deep);
+}
+.d--moved::after {
+  content: '';
+  position: absolute;
+  inset: 30%;
+  border-radius: 50%;
+  background: var(--color-orange-deep);
+}
+.d--change {
+  background: var(--color-orange-wash);
+  border-color: var(--color-orange-muted);
+}
+.d--today {
+  outline: 2px solid var(--color-text);
+  outline-offset: 1px;
+}
+.strip-key {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 8px 0 0;
+  font-size: var(--text-small);
+  color: var(--color-text-mute);
+}
+.strip-key span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.strip-key .d {
+  display: inline-block;
+  width: 12px;
+}
+.preview {
+  margin: 14px 0 0;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: var(--color-bg-warm);
+  font-size: var(--text-body);
+  line-height: 1.45;
+  color: var(--color-text);
+}
+.preview b {
+  font-weight: 700;
+}
+
+/* ---------- «Nueva franja» ---------- */
+.modal--franja {
+  width: min(520px, 100%);
+  background: var(--color-bg-warm);
+}
+.nf__kind {
+  margin-bottom: var(--sp-4);
+}
+.nf__bar {
+  display: none;
+}
+.nf__short {
+  display: none;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.chip {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid var(--color-rule-strong);
+  background: var(--color-card);
+  color: var(--color-text-soft);
+  font-size: var(--text-small);
+  font-weight: 700;
+  cursor: pointer;
+}
+.chip input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.chip.on {
+  background: var(--color-text);
+  border-color: var(--color-text);
+  color: var(--color-bg);
+}
+.chip:has(input:focus-visible) {
+  outline: 2px solid var(--color-orange-deep);
+  outline-offset: 2px;
+}
+.row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ff > label.tog-row {
+  width: auto;
+  flex: 1;
+  color: inherit;
+}
+.tog-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+.tog {
+  appearance: none;
+  position: relative;
+  flex: none;
+  width: 38px;
+  height: 22px;
+  margin: 0;
+  border-radius: 11px;
+  background: var(--color-rule-strong);
+  cursor: pointer;
+  transition: background var(--t-fast) var(--ease-out);
+}
+.tog::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--color-card);
+  transition: left var(--t-fast) var(--ease-out);
+}
+.tog:checked {
+  background: var(--color-ok);
+}
+.tog:checked::after {
+  left: 19px;
+}
+.tog:focus-visible {
+  outline: 2px solid var(--color-orange-deep);
+  outline-offset: 2px;
+}
+.tog-txt {
+  color: var(--color-text-soft);
+}
+.cal__franja {
+  flex: none;
+}
+/* c3: un día hecho se lee, no se edita */
+.ficha-rep .fields {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 8px 16px;
+  margin: 0 0 6px;
+  font-size: var(--text-body);
+}
+.ficha-rep .fields dt {
+  color: var(--color-text-mute);
+}
+.ficha-rep .fields dd {
+  margin: 0;
+  color: var(--color-text);
+}
+.ficha-rep .fields__mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.ficha-rep .fields__txt {
+  white-space: pre-line;
+}
+/* «Convertirla en franja / en tarea»: tan discreto como «Dejar de repetirla», sin rojo */
+.ficha-rep .link--quiet {
+  color: var(--color-text-soft);
+  font-weight: 500;
+}
+.confirm--neutral {
+  background: var(--color-bg-warm);
+  box-shadow: inset 0 0 0 1px var(--color-rule);
+}
+/* c3 (Lienzo, 10-dic): las dos horas siempre en la misma fila; la de antes, tachada al lado (escritorio) */
+.ficha-rep .row {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px;
+}
+.ficha-rep .hora {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.in-was__pre {
+  display: none;
+}
+/* c3: tarjeta corta de una ficha (la fila de la hora no se pinta): icono + título + estado, en una fila */
+.day__ev-ico,
+.day__ev-flag {
+  display: none;
+}
+.day__ev.is-ficha.is-fit-xs .day__ev-title,
+.day__ev.is-ficha.is-fit-micro .day__ev-title {
+  display: flex;
+  align-items: baseline;
+  gap: 0.35em;
+}
+.day__ev.is-ficha.is-fit-xs .day__ev-ico,
+.day__ev.is-ficha.is-fit-micro .day__ev-ico {
+  display: inline-flex;
+  flex: none;
+  align-self: center;
+}
+.day__ev-ico .ico {
+  width: 12px;
+  height: 12px;
+  margin: 0;
+  color: var(--color-text-mute);
+}
+.day__ev.is-ficha.is-fit-xs .day__ev-tt,
+.day__ev.is-ficha.is-fit-micro .day__ev-tt {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.day__ev.is-ficha.is-fit-xs .day__ev-flag,
+.day__ev.is-ficha.is-fit-micro .day__ev-flag {
+  display: inline;
+  flex: none;
+  font-family: var(--font-body);
+  font-size: var(--text-meta);
+  white-space: nowrap;
 }

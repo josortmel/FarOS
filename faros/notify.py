@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import sqlite3
 import threading
 
@@ -26,6 +27,9 @@ def telegram(conn: sqlite3.Connection, text: str) -> bool:
     """
     from . import settings
 
+    if os.environ.get("FAROS_TELEGRAM", "1") == "0":
+        log.info("telegram skip: FAROS_TELEGRAM=0")  # #1534: una copia de la casa no le escribe a Pepe
+        return False
     token = settings.get(conn, "telegram_token")
     chat_id = settings.get(conn, "telegram_chat_id")
 

@@ -176,9 +176,21 @@ const live = {
     http(`/api/workflows/${id}/activity?limit=${limit}${since ? `&since=${encodeURIComponent(since)}` : ''}`),
 
   /* ---- v3 T2.1/T2.2: el Tablero en el tiempo (ocurrencias + programar) ---- */
+  /* c3: cada ficha trae estado, tocada, tipo, hora/fecha de su plantilla y hecha_at (63a11c2) */
   calendar: (from, to) => http(`/api/calendar?from=${from}&to=${to}`),
   schedule: (id, b) => http(`/api/tickets/${id}/schedule`, { method: 'POST', body: JSON.stringify(b) }),
   shiftNext: (id, b) => http(`/api/tickets/${id}/shift_next`, { method: 'POST', body: JSON.stringify(b) }),
+  /* c3 (#1515): fichas por día. «Solo este día» va a la ficha; «del día X en adelante», a la plantilla */
+  fichas: (from, to) => http(`/api/fichas?from=${from}&to=${to}`),
+  patchFicha: (id, b) => http(`/api/fichas/${id}`, { method: 'PATCH', body: JSON.stringify(b) }),
+  completarFicha: (id, b) => http(`/api/fichas/${id}/completar`, { method: 'POST', body: JSON.stringify(b) }),
+  anularFicha: (id, b) => http(`/api/fichas/${id}/anular`, { method: 'POST', body: JSON.stringify(b) }),
+  /* #1558/#1559: desmarcar una hecha sola */
+  desmarcarFicha: (id, b) => http(`/api/fichas/${id}/desmarcar`, { method: 'POST', body: JSON.stringify(b) }),
+  aplicarPlantilla: (id, b) => http(`/api/plantillas/${id}/aplicar`, { method: 'POST', body: JSON.stringify(b) }),
+  terminarPlantilla: (id, b) => http(`/api/plantillas/${id}/terminar`, { method: 'POST', body: JSON.stringify(b) }),
+  crearFranja: (b) => http('/api/franjas', { method: 'POST', body: JSON.stringify(b) }),
+  borrarFranja: (id, b) => http(`/api/franjas/${id}/borrar`, { method: 'POST', body: JSON.stringify(b) }),
 
   /* ---- #851: Biblioteca. /content devuelve HTML (texto) o {abrir} si es interactivo ---- */
   libraryItems: (p = {}) => http(`/api/library/items?${new URLSearchParams(p)}`),
@@ -392,6 +404,45 @@ function makeMock() {
   /* #722: un error de ENTRADA en una transición (nombra el campo) es 400 con su field, como en el motor */
   function reject400(reason, code, field) {
     return Promise.reject(new ApiError(400, { error: 'invalid_request', reason, code, field }));
+  }
+
+  /* c3 (#1515), espejo de instancias.py y de service.py para las fichas */
+  const CAMPOS_DIA = ['fecha', 'hora', 'duracion_min', 'owner', 'titulo', 'descripcion', 'criterio'];
+  /* lo que cambia «de aquí en adelante» → el campo del item que lo lleva (instancias.CAMPOS_PLANTILLA) */
+  const PLANTILLA_FICHA = {
+    preferred_time: 'start',
+    duration_min: 'duration_min',
+    owner: 'owner',
+    title: 'title',
+    description: 'descripcion',
+    verify_criteria: 'criterio',
+  };
+  /* FichaError → TicketError(code="ficha.invalid"): 400 */
+  const fichaInvalida = (reason) => new ApiError(400, { error: 'invalid_request', reason, code: 'ficha.invalid' });
+  function validarAgente(a) {
+    const validos = db.meta?.agents ?? [];
+    if (validos.includes(a)) return Promise.resolve(a);
+    return reject400(
+      `agente desconocido o sin permiso: '${a}' (válidos: [${[...validos].sort().map((v) => `'${v}'`)}])`,
+      'agent.unknown',
+    );
+  }
+  /* service._puede_franja: el dueño de la casa, las de todos; cada uno, las suyas (403) */
+  function puedeFranja(agent, owner) {
+    const casa = db.meta?.owner;
+    if (agent === casa || agent === owner) return Promise.resolve(null);
+    return Promise.reject(
+      new ApiError(403, {
+        error: 'invalid_request',
+        reason: `${agent} no puede tocar las franjas de ${owner}: cada uno las suyas, y ${casa} las de todos`,
+        code: 'franja.ajena',
+      }),
+    );
+  }
+  function addDaysISO(iso, n) {
+    const d = new Date(iso + 'T00:00:00');
+    d.setDate(d.getDate() + n);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   }
 
   function wfTicket(id, wfIn) {
@@ -714,6 +765,21 @@ function makeMock() {
     async patchTicket(id, patch) {
       const t = db.tickets.get(Number(id)) ?? wfTicket(Number(id));
       const { agent, ...fields } = patch;
+      /* #1547, espejo de service.update_ticket: autocompleta 0|1, solo en las que se repiten (en una suelta, 400) */
+      if ('autocompleta' in fields) {
+        const it = t ? null : (await this._cal()).items.find((i) => i.ticket_id === Number(id));
+        if (t || it) {
+          if (!(t ?? it).cadence_days)
+            return reject400('autocompleta: solo en las tareas que se repiten', undefined, 'autocompleta');
+          if (![0, 1, true, false].includes(fields.autocompleta))
+            return reject400(
+              `autocompleta inválido: ${JSON.stringify(fields.autocompleta)} (0 | 1)`,
+              undefined,
+              'autocompleta',
+            );
+          fields.autocompleta = Number(fields.autocompleta);
+        }
+      }
       if (!t) {
         const viaCal = await this._calPatch(id, fields); // T2.5: tickets que solo viven en el calendario de fixtures
         return (
@@ -756,6 +822,7 @@ function makeMock() {
         }
       }
       for (const k of Object.keys(fields)) if (fields[k] === '') fields[k] = null;
+      delete fields.dias_desde; /* #1513: el motor lo usa para saber desde cuándo, no lo guarda en la tarea */
       Object.assign(t, fields, { updated_at: new Date().toISOString() });
       if (t.cadence_days) {
         t.next_due =
@@ -765,7 +832,8 @@ function makeMock() {
             : todayISO());
       }
       /* T3.3: la hora preferida / duración de una recurrente también mueven su proyección en el calendario */
-      if ('preferred_time' in fields || 'duration_min' in fields) await this._calPatch(id, fields).catch(() => null);
+      if (['preferred_time', 'duration_min', 'tipo', 'dias_semana', 'autocompleta'].some((k) => k in fields))
+        await this._calPatch(id, fields).catch(() => null);
       emitChange('ticket.transition', { ticket_id: t.id });
       /* #1136, espejo del motor (#1081): solo si cambió el criterio o el nivel, y en una copia */
       if ('verify_criteria' in fields || 'verification_level' in fields) {
@@ -805,6 +873,19 @@ function makeMock() {
         created_by: it.owner,
         created_at: `${it.date}T00:00:00`,
         description: null,
+        /* c3: una que se repite trae su tipo (tarea | franja) y sus días de la semana, como el motor */
+        ...(it.instance_id != null
+          ? await this._plantilla(it.ticket_id).then((p) => ({
+              tipo: p.tipo,
+              dias_semana: p.dias_semana,
+              autocompleta: p.autocompleta,
+              preferred_time: p.preferred_time,
+              duration_min: p.duration_min,
+              title: p.title,
+              description: p.description,
+              owner: p.owner,
+            }))
+          : {}),
       };
     },
     async history(id) {
@@ -1524,13 +1605,25 @@ function makeMock() {
     },
     async calendar(from, to) {
       const cal = await this._cal();
-      return {
-        from,
-        to,
-        lanes: cal.lanes,
-        slots: cal.slots,
-        items: cal.items.filter((i) => i.date >= from && i.date <= to),
-      };
+      const items = [];
+      for (const i of cal.items) {
+        if (i.date < from || i.date > to) continue;
+        if (i.instance_id == null) {
+          items.push(i);
+          continue;
+        }
+        /* c3, espejo de agenda._ficha_items: la anulada no sale, y la hora «de la plantilla» es la de HOY */
+        if (i.estado === 'anulada') continue;
+        const p = await this._plantilla(i.ticket_id);
+        items.push({
+          ...i,
+          tipo: p.tipo,
+          preferred_time: p.preferred_time,
+          hora_plantilla: p.preferred_time,
+          autocompleta: Boolean(p.autocompleta), // #1547: de la plantilla, como agenda._ficha_items
+        });
+      }
+      return { from, to, lanes: cal.lanes, slots: cal.slots, items };
     },
     _calEnd(start, dur) {
       if (!start || !dur) return null;
@@ -1615,6 +1708,25 @@ function makeMock() {
       const cal = await this._cal();
       const mine = cal.items.filter((i) => i.ticket_id === Number(id));
       if (!mine.length) return null;
+      if (mine.some((i) => i.instance_id != null)) {
+        /* c3, espejo de service.patch_ticket (#1512): la plantilla cambia y lo lleva a sus fichas DESDE HOY
+           (instancias.propagar); los días de la semana anulan lo que ya no toca y crean lo que falta (ajustar_dias) */
+        const p = await this._plantilla(id);
+        const c = {};
+        for (const k of Object.keys(PLANTILLA_FICHA)) if (k in fields) c[k] = fields[k] === '' ? null : fields[k];
+        if (Object.keys(c).length) this._propagar(p, c, todayISO());
+        if ('tipo' in fields) p.tipo = fields.tipo;
+        if ('autocompleta' in fields) p.autocompleta = Number(fields.autocompleta);
+        if ('dias_semana' in fields) {
+          p.dias_semana = fields.dias_semana;
+          for (const it of mine)
+            if (it.date >= todayISO() && it.estado === 'pendiente' && !it.tocada && !this._toca(p, it.date))
+              it.estado = 'anulada';
+          this._generar(p);
+        }
+        emitChange('ticket.updated', { ticket_id: Number(id) });
+        return { id: Number(id), ...fields };
+      }
       for (const it of mine) {
         if ('preferred_time' in fields) {
           it.preferred_time = fields.preferred_time || null;
@@ -1625,6 +1737,387 @@ function makeMock() {
       }
       emitChange('ticket.updated', { ticket_id: Number(id) });
       return { id: Number(id), ...fields };
+    },
+
+    /* ---- c3 (#1515): las fichas, espejo de faros/instancias.py y de sus rutas en api.py ----
+       Una ficha es un item del calendario con instance_id (uno por día). Lo que vale «de aquí en adelante»
+       vive en su plantilla (db.plantillas), sacada del tablero si la tarea está en él, o del primer item.
+       Mismas comprobaciones, mismos textos y mismos códigos que el motor (400 ficha.invalid, 403 franja.ajena).
+       En el item se guarda el contenido ya resuelto (el suyo o el que heredó), como lo da fichas(). */
+    async _plantilla(tid) {
+      const cal = await this._cal();
+      if (!db.plantillas) db.plantillas = new Map();
+      tid = Number(tid);
+      if (!db.plantillas.has(tid)) {
+        const it = cal.items.find((i) => i.ticket_id === tid && i.instance_id != null);
+        if (!it) return null;
+        const t = db.tickets?.get(tid);
+        db.plantillas.set(tid, {
+          id: tid,
+          title: t?.title ?? it.title,
+          description: t?.description ?? null,
+          verify_criteria: t?.verify_criteria ?? null,
+          preferred_time: it.hora_plantilla ?? null,
+          duration_min: t?.duration_min ?? it.duration_min ?? null,
+          owner: t?.owner ?? it.owner,
+          tipo: it.tipo ?? 'tarea',
+          dias_semana: t?.dias_semana ?? null,
+          autocompleta: Number(t?.autocompleta ?? it.autocompleta ?? 0),
+          cadence_days: it.cadence_days,
+          status: it.status,
+          serie_hasta: null,
+        });
+      }
+      return db.plantillas.get(tid);
+    },
+    async _ficha(iid) {
+      const it = (await this._cal()).items.find((i) => i.instance_id === Number(iid));
+      if (!it) return Promise.reject(fichaInvalida(`no existe la ficha ${iid}`));
+      return it;
+    },
+    /* la fila de GET /api/fichas (instancias._resuelta) */
+    async _fichaRow(it) {
+      const p = await this._plantilla(it.ticket_id);
+      return {
+        id: it.instance_id,
+        template_id: it.ticket_id,
+        fecha_plantilla: it.fecha_plantilla,
+        fecha: it.date,
+        hora: it.start,
+        duracion_min: it.duration_min,
+        owner: it.owner,
+        estado: it.estado,
+        tocada: it.tocada ? 1 : 0,
+        titulo: it.title,
+        descripcion: it.descripcion !== undefined ? it.descripcion : p.description,
+        criterio: it.criterio !== undefined ? it.criterio : p.verify_criteria,
+        hecha_at: it.hecha_at ?? null,
+        hecha_por: it.hecha_por ?? null,
+        evidencia: it.evidencia ?? null,
+        cambiada_at: it.cambiada_at ?? null,
+        cambiada_por: it.cambiada_por ?? null,
+        tipo: p.tipo,
+        hora_plantilla: p.preferred_time,
+        plantilla_status: p.status,
+        priority: it.priority,
+        project_id: it.project_id,
+        plan_key: it.plan_key,
+        cadence_days: p.cadence_days,
+        autocompleta: p.autocompleta,
+      };
+    },
+    /* api._quien: falta agent (400) o no es de la casa (400 agent.unknown) */
+    _quien(body) {
+      if (!body?.agent) return reject400('falta agent', 'request.agent_required', 'agent');
+      return validarAgente(body.agent);
+    },
+    /* api._plantilla_tocable: tiene que repetirse; una franja, solo su dueño o el de la casa (403) */
+    async _tocable(agent, tid) {
+      const p = await this._plantilla(tid);
+      if (!p || !p.cadence_days)
+        return reject400(`#${tid} no es una tarea que se repite`, 'ticket_id.invalid', 'ticket_id');
+      if (p.tipo === 'franja') return puedeFranja(agent, p.owner);
+      return null;
+    },
+    /* ¿le toca ese día? Por la máscara L-D si la tiene (franjas y laborables); si no, cada cadence_days */
+    _toca(p, iso) {
+      const wd = (new Date(iso + 'T00:00:00').getDay() + 6) % 7;
+      if (p.dias_semana?.length === 7) return p.dias_semana[wd] === '1';
+      return true;
+    },
+    /* instancias.generar, lo justo para las plantillas con máscara: las fichas que falten de hoy a 4 semanas */
+    _generar(p) {
+      if (p.dias_semana?.length !== 7) return 0;
+      const items = db.cal.items;
+      let n = 0;
+      for (let k = 0; k < 28; k++) {
+        const iso = addDaysISO(todayISO(), k);
+        if (p.serie_desde && iso < p.serie_desde) continue;
+        if (p.serie_hasta && iso > p.serie_hasta) break;
+        if (!this._toca(p, iso)) continue;
+        if (items.some((i) => i.ticket_id === p.id && i.fecha_plantilla === iso)) continue;
+        items.push({
+          ticket_id: p.id,
+          plan_key: null,
+          title: p.title,
+          owner: p.owner,
+          project_id: p.project_id ?? null,
+          status: p.status,
+          priority: p.priority ?? 'media',
+          due_state: null,
+          last_change: null,
+          cadence_days: p.cadence_days,
+          preferred_time: p.preferred_time,
+          all_day: false,
+          duration_min: p.duration_min,
+          kind: 'recurrence',
+          date: iso,
+          start: p.preferred_time,
+          end: this._calEnd(p.preferred_time, p.duration_min),
+          ghost: false,
+          occurrence_n: 0,
+          instance_id: ++nextId,
+          estado: 'pendiente',
+          tocada: 0,
+          tipo: p.tipo,
+          hora_plantilla: p.preferred_time,
+          fecha_plantilla: iso,
+          hecha_at: null,
+          sin_dueno: false,
+        });
+        n++;
+      }
+      return n;
+    },
+    /* instancias._cuenta: desde X, las pendientes y no tocadas cambian; las demás se quedan, con su motivo */
+    _cuenta(tid, desde) {
+      const cambian = [];
+      const seQuedan = [];
+      const mine = db.cal.items
+        .filter((i) => i.ticket_id === Number(tid) && i.instance_id != null && i.date >= desde)
+        .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.instance_id - b.instance_id));
+      for (const f of mine) {
+        /* #1558: una hecha SOLA no es historial; sin tocar, toma lo nuevo como una pendiente */
+        if (f.estado !== 'pendiente' && !this._esSola(f))
+          seQuedan.push({ id: f.instance_id, fecha: f.date, motivo: f.estado });
+        else if (f.tocada) seQuedan.push({ id: f.instance_id, fecha: f.date, motivo: 'tocada' });
+        else cambian.push({ id: f.instance_id, fecha: f.date });
+      }
+      return { cambian, se_quedan: seQuedan };
+    },
+    /* instancias.propagar: la plantilla cambia; las que cambian toman lo nuevo y las demás se quedan con lo suyo */
+    _propagar(p, cambios, desde) {
+      const cuenta = this._cuenta(p.id, desde);
+      const ids = new Set(cuenta.cambian.map((c) => c.id));
+      for (const it of db.cal.items) {
+        if (it.ticket_id !== p.id || it.instance_id == null) continue;
+        if (!ids.has(it.instance_id)) {
+          /* congelan el texto que heredaban, para que el historial no se reescriba */
+          if (it.descripcion === undefined) it.descripcion = p.description;
+          if (it.criterio === undefined) it.criterio = p.verify_criteria;
+          continue;
+        }
+        for (const [k, v] of Object.entries(cambios)) it[PLANTILLA_FICHA[k]] = v;
+        if ('title' in cambios) it.title = cambios.title;
+        it.end = this._calEnd(it.start, it.duration_min);
+        if (this._esSola(it)) this._recumple(it);
+      }
+      Object.assign(p, cambios);
+      /* el tablero enseña la misma plantilla */
+      const t = db.tickets?.get(p.id);
+      if (t) Object.assign(t, cambios, { updated_at: new Date().toISOString() });
+      return cuenta;
+    },
+    async fichas(from, to) {
+      const cal = await this._cal();
+      const rows = [];
+      for (const it of cal.items)
+        if (it.instance_id != null && it.estado !== 'anulada' && it.date >= from && it.date <= to)
+          rows.push(await this._fichaRow(it));
+      return rows.sort((a, b) =>
+        a.fecha !== b.fecha
+          ? a.fecha < b.fecha
+            ? -1
+            : 1
+          : (a.hora ?? '') !== (b.hora ?? '')
+            ? (a.hora ?? '') < (b.hora ?? '')
+              ? -1
+              : 1
+            : a.id - b.id,
+      );
+    },
+    /* PATCH /api/fichas/{id}: SOLO este día (instancias.cambiar_dia). La ficha queda tocada; una no cumplida
+       que se lleva a hoy o después vuelve a pendiente */
+    async patchFicha(iid, body) {
+      await this._quien(body);
+      const it = await this._ficha(iid);
+      await this._tocable(body.agent, it.ticket_id);
+      if (body.owner) await validarAgente(body.owner);
+      const c = Object.fromEntries(CAMPOS_DIA.filter((k) => body[k] != null).map((k) => [k, body[k]]));
+      if (Object.keys(c).length) {
+        const sola = this._esSola(it);
+        if (it.estado === 'anulada' || (it.estado === 'hecha' && !sola))
+          return Promise.reject(fichaInvalida(`la ficha está ${it.estado}: no se cambia`));
+        if (c.fecha) {
+          if (it.estado === 'no_cumplida' && c.fecha >= todayISO()) it.estado = 'pendiente';
+          it.date = c.fecha;
+        }
+        if (c.hora) it.start = c.hora;
+        if (c.duracion_min) it.duration_min = Number(c.duracion_min);
+        if (c.owner) it.owner = c.owner;
+        if (c.titulo != null) it.title = c.titulo;
+        if (c.descripcion != null) it.descripcion = c.descripcion;
+        if (c.criterio != null) it.criterio = c.criterio;
+        it.end = this._calEnd(it.start, it.duration_min);
+        Object.assign(it, { tocada: 1, cambiada_at: localNow(), cambiada_por: body.agent });
+        if (sola) this._recumple(it);
+      }
+      emitChange('ticket.updated', { ticket_id: it.ticket_id });
+      return this._fichaRow(it);
+    },
+    /* Hecha: desde pendiente (también antes de su día) o desde no cumplida (tarde). Una franja, nunca */
+    async completarFicha(iid, body) {
+      await this._quien(body);
+      const it = await this._ficha(iid);
+      if ((await this._plantilla(it.ticket_id)).tipo === 'franja')
+        return Promise.reject(fichaInvalida('una franja no se marca como hecha'));
+      if (!['pendiente', 'no_cumplida'].includes(it.estado))
+        return Promise.reject(fichaInvalida(`la ficha está ${it.estado}: no se puede marcar como hecha`));
+      const at = localNow();
+      Object.assign(it, {
+        estado: 'hecha',
+        hecha_at: at,
+        hecha_por: body.agent,
+        evidencia: body.evidencia ?? null,
+        cambiada_at: at,
+        cambiada_por: body.agent,
+      });
+      emitChange('ticket.updated', { ticket_id: it.ticket_id });
+      return this._fichaRow(it);
+    },
+    /* #1558/#1559: hecha SOLA = la marcó FarOS (hecha_por «faros») en una que se completa sola. No es historial */
+    _esSola(it) {
+      const p = db.plantillas?.get?.(it.ticket_id);
+      return it.estado === 'hecha' && it.hecha_por === 'faros' && Boolean(it.autocompleta ?? p?.autocompleta);
+    },
+    /* el fin de su rato: fecha + hora + duración (sin duración, al llegar su hora; sin hora, al acabar el día),
+       como instancias.autocompletar */
+    _finRato(it) {
+      if (!it.start) return `${it.date}T23:59:00`;
+      const [h, m] = it.start.split(':').map(Number);
+      const min = Math.min(h * 60 + m + Number(it.duration_min || 0), 24 * 60 - 1);
+      const p = (n) => String(n).padStart(2, '0');
+      return `${it.date}T${p(Math.floor(min / 60))}:${p(min % 60)}:00`;
+    },
+    /* una hecha sola que se mueve: si su rato nuevo no ha acabado vuelve a pendiente (se marcará sola otra vez);
+       si ya acabó, sigue hecha sola con hecha_at al fin del rato nuevo (Hilo, #1558) */
+    _recumple(it) {
+      const fin = this._finRato(it);
+      if (fin > localNow())
+        Object.assign(it, { estado: 'pendiente', hecha_at: null, hecha_por: null, evidencia: null });
+      else it.hecha_at = fin;
+    },
+    /* POST /api/fichas/{id}/desmarcar: solo una hecha sola. Pendiente si su rato no ha acabado; si ya acabó,
+       no cumplida (si no, el planificador la volvería a marcar en la siguiente vuelta) */
+    async desmarcarFicha(iid, body) {
+      await this._quien(body);
+      const it = await this._ficha(iid);
+      await this._tocable(body.agent, it.ticket_id);
+      if (!this._esSola(it))
+        return Promise.reject(fichaInvalida(`la ficha está ${it.estado}: solo se desmarca una hecha sola`));
+      const at = localNow();
+      Object.assign(it, {
+        estado: this._finRato(it) > at ? 'pendiente' : 'no_cumplida',
+        hecha_at: null,
+        hecha_por: null,
+        evidencia: null,
+        cambiada_at: at,
+        cambiada_por: body.agent,
+      });
+      emitChange('ticket.updated', { ticket_id: it.ticket_id });
+      return this._fichaRow(it);
+    },
+    /* «Quitar este día»: anulada, no borrada (el generador no la vuelve a crear) */
+    async anularFicha(iid, body) {
+      await this._quien(body);
+      const it = await this._ficha(iid);
+      await this._tocable(body.agent, it.ticket_id);
+      if (['hecha', 'anulada'].includes(it.estado))
+        return Promise.reject(fichaInvalida(`la ficha está ${it.estado}: no se anula`));
+      Object.assign(it, { estado: 'anulada', cambiada_at: localNow(), cambiada_por: body.agent });
+      emitChange('ticket.updated', { ticket_id: it.ticket_id });
+      return this._fichaRow(it);
+    },
+    /* «Del día X en adelante»: en seco, la cuenta {cambian, se_quedan[motivo]} sin tocar nada */
+    async aplicarPlantilla(tid, body) {
+      await this._quien(body);
+      await this._tocable(body.agent, tid);
+      if (!body.desde) return reject400('falta desde (YYYY-MM-DD)', 'desde.invalid', 'desde');
+      const cambios = body.cambios ?? {};
+      if (cambios.owner) await validarAgente(cambios.owner);
+      const malos = Object.keys(cambios).filter((k) => !(k in PLANTILLA_FICHA));
+      if (malos.length)
+        return Promise.reject(fichaInvalida(`campos que no son de la plantilla: [${malos.map((m) => `'${m}'`)}]`));
+      const p = await this._plantilla(tid);
+      if (body.dry_run) return this._cuenta(tid, body.desde);
+      const cuenta = this._propagar(p, cambios, body.desde);
+      emitChange('ticket.updated', { ticket_id: Number(tid) });
+      return cuenta;
+    },
+    /* «Dejar de repetirla del día X en adelante» (y «Borrar la franja»): las pendientes desde X se anulan */
+    async _terminar(tid, desde, agent, dryRun) {
+      /* todas las pendientes desde X, tocadas o no; las hechas y las no cumplidas se quedan */
+      const seAnulan = db.cal.items
+        .filter((i) => i.ticket_id === Number(tid) && i.instance_id != null && i.date >= desde)
+        .filter((i) => i.estado === 'pendiente')
+        .map((i) => ({ id: i.instance_id, fecha: i.date }))
+        .sort((a, b) => (a.fecha < b.fecha ? -1 : a.fecha > b.fecha ? 1 : a.id - b.id));
+      if (dryRun) return { se_anulan: seAnulan };
+      const p = await this._plantilla(tid);
+      p.serie_hasta = addDaysISO(desde, -1);
+      const ids = new Set(seAnulan.map((s) => s.id));
+      for (const it of db.cal.items)
+        if (ids.has(it.instance_id))
+          Object.assign(it, { estado: 'anulada', cambiada_at: localNow(), cambiada_por: agent });
+      emitChange('ticket.updated', { ticket_id: Number(tid) });
+      return { se_anulan: seAnulan };
+    },
+    async terminarPlantilla(tid, body) {
+      await this._quien(body);
+      await this._tocable(body.agent, tid);
+      if (!body.desde) return reject400('falta desde (YYYY-MM-DD)', 'desde.invalid', 'desde');
+      return this._terminar(tid, body.desde, body.agent, Boolean(body.dry_run));
+    },
+    /* POST /api/franjas (service.crear_franja): plantilla de tipo franja con sus días y sus fichas */
+    async crearFranja(body) {
+      await this._quien(body);
+      const owner = body.owner || body.agent;
+      await validarAgente(owner);
+      await puedeFranja(body.agent, owner);
+      const hora = String(body.hora ?? '');
+      if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(hora))
+        return reject400(`hora inválida: '${body.hora ?? ''}' (HH:MM)`, 'hora.invalid', 'hora');
+      const dias = body.dias_semana || '1111100';
+      if (!/^[01]{7}$/.test(dias) || !dias.includes('1'))
+        return reject400(
+          `dias_semana inválido: '${dias}' (7 cifras 0/1, de lunes a domingo)`,
+          'dias_semana.invalid',
+          'dias_semana',
+        );
+      const desde = (body.desde || todayISO()).slice(0, 10);
+      const hasta = body.hasta ? body.hasta.slice(0, 10) : null;
+      if (hasta && hasta < desde) return reject400('hasta es anterior a desde', 'hasta.invalid', 'hasta');
+      const titulo = String(body.titulo ?? '').trim();
+      if (!titulo) return reject400('title vacío', 'title.invalid', 'title');
+      await this._cal();
+      if (!db.plantillas) db.plantillas = new Map();
+      const p = {
+        id: ++nextId,
+        title: titulo,
+        description: null,
+        verify_criteria: null,
+        preferred_time: hora,
+        duration_min: Number(body.duracion_min) || 60,
+        owner,
+        tipo: 'franja',
+        dias_semana: dias,
+        cadence_days: 1,
+        status: 'accepted',
+        serie_desde: desde,
+        serie_hasta: hasta,
+      };
+      db.plantillas.set(p.id, p);
+      const n = this._generar(p);
+      emitChange('ticket.created', { ticket_id: p.id });
+      return { ...p, kind: 'manual', fichas: n };
+    },
+    /* POST /api/franjas/{id}/borrar: desde un día (hoy si no se dice); lo de antes se queda */
+    async borrarFranja(tid, body) {
+      await this._quien(body);
+      const p = await this._plantilla(tid);
+      if (!p || p.tipo !== 'franja') return reject400(`#${tid} no es una franja`, 'ticket_id.invalid', 'ticket_id');
+      await puedeFranja(body.agent, p.owner);
+      return this._terminar(tid, body.desde || todayISO(), body.agent, Boolean(body.dry_run));
     },
 
     /* #851: Biblioteca, con las mismas respuestas que Spec §4 (403 si no se puede abrir) */

@@ -2,6 +2,42 @@
 
 Notable changes to FarOS. Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 
+## 3.3.65 — 2026-12-21
+
+### Fixed
+- **A daily task whose days include Saturday or Sunday starts on that same weekend.** When such a series was first anchored on a weekend, its first day was pushed to Monday and the cards of that first Saturday and Sunday were never created. A daily task without chosen days still runs Monday to Friday.
+
+## 3.3.64 — 2026-12-17
+
+### Fixed
+- **Library pages published before 3.3.63 get their images and videos too.** A page that had not changed since it was first published was never published again, so it kept opening without its resources. The first Library pass after this update publishes every page once more, with its resources, and then leaves them alone.
+
+## 3.3.63 — 2026-12-17
+
+### Fixed
+- **A page published from the Library takes its images, videos and styles with it.** Relative resources inside the page's folder (images, video posters and sources, stylesheets and what they load) are copied next to the published page and its links rewritten, so the page opens complete on the iPad. Text resources go through the same secrets check as the page; links outside the folder are left alone.
+- **A copy of the household database started from an agent session stays quiet.** Agent sessions carry the relay address in their environment, and a copy started from one took it as a request to keep the bell on. Outside the household database the bell now rings only when asked for explicitly (FAROS_TIMBRE=1).
+
+## 3.3.62 — 2026-12-16
+
+### Fixed
+- **A card that completed itself can be moved, changed and unmarked like any other.** Breaks and free time that mark themselves done when their hour is over are tasks, not protected slots. A self-completed card can now be moved to another hour or day, changed for that day only or from a given day onwards, and unmarked («I didn't do it»): if its new time has not ended yet it goes back to pending and will complete itself again; if it has, it stays done at its new time. Unmarking leaves it pending, or missed if its time is over. Cards marked done by a person are still history and cannot be changed.
+
+## 3.3.61 — 2026-12-11
+
+### Added
+- **Repeating tasks are a template plus one card per day.** Each repeating task now produces a real card for every day it applies to (four weeks ahead). A card can be moved to another hour or day on its own, completed early, or marked done late after it was missed, without touching the rest of the series. Changing the template from a given day onwards leaves the past and the cards moved by hand as they were. Missed days stay visible as missed, in their own day. Schema 22 (migration with a copy first).
+- **Tasks that complete themselves.** A repeating task can be set to mark itself done when its hour is over, with no verification (for breaks and free time). The calendar shows who marked a card done, so the self-completed ones are not painted as done by a person.
+- **The weekdays of a repeating task can change from a given day on**, and a card can go back to what its template says.
+- **Static HTML pages in the Library** are published and can be opened from the iPad, not only the interactive ones.
+
+### Fixed
+- **A one-off job that had already run fires again when its time is moved.** Before, any earlier run made the scheduler skip it forever, while the job page showed a next run that never came. Both now use the same rule: it has run if a run started at or after its time.
+- **A copy of the household database no longer talks to the world.** A daemon started on a copy (for tests or experiments) no longer rings the bell, sends Telegram messages or launches jobs unless asked.
+- **A task created without an owner** shows in the lane of whoever created it, instead of disappearing from the calendar.
+- **The «reference you can open» warning of the verification pieces** no longer takes version numbers, thousands («80.000») or function names for references, and recognises run ids, scheme-less links and more file types.
+- **A 403 from a news site** is retried once as a browser before the daily review gives up on it.
+
 ## 3.3.60 — 2026-12-04
 
 ### Fixed

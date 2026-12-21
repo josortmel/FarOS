@@ -198,11 +198,13 @@ def _hydrate(conn, row) -> dict:
     try:
         from . import scheduler
 
-        d["next_fire"] = (
-            scheduler.next_fire(d["schedule"], d["created_at"], datetime.now())
-            if d["status"] == "active" and d["enabled"]
-            else None
-        )
+        sched = d["schedule"] if isinstance(d["schedule"], dict) else json.loads(d["schedule"])
+        if not (d["status"] == "active" and d["enabled"]):
+            d["next_fire"] = None
+        elif sched.get("type") == "once":  # #1539: la misma regla que due_jobs
+            d["next_fire"] = scheduler.once_pendiente(conn, d["id"], sched, datetime.now())
+        else:
+            d["next_fire"] = scheduler.next_fire(d["schedule"], d["created_at"], datetime.now())
         if isinstance(d["next_fire"], datetime):
             d["next_fire"] = d["next_fire"].isoformat(timespec="minutes")
     except Exception:

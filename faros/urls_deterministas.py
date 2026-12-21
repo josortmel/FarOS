@@ -151,6 +151,16 @@ class _RedireccionSegura(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+# #1487: cabeceras genéricas de un navegador de escritorio, sin nada de casa. Solo para el reintento tras un 403.
+CABECERAS_NAVEGADOR = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+}
+
+
 def abrir(url, timeout=TIMEOUT_PRINCIPAL, resolver=None):
     motivo = url_segura(url, resolver)
     if motivo and motivo.startswith("el host no resuelve"):
@@ -158,9 +168,16 @@ def abrir(url, timeout=TIMEOUT_PRINCIPAL, resolver=None):
         raise urllib.error.URLError(motivo)
     if motivo:
         raise ValueError(f"URL bloqueada antes de pedirla: {motivo}")
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
     opener = urllib.request.build_opener(_RedireccionSegura(resolver))
-    with opener.open(req, timeout=timeout) as r:
+    try:
+        r = opener.open(urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=timeout)
+    except urllib.error.HTTPError as e:
+        if e.code != 403:
+            raise
+        # #1487: algunos sitios (TechCrunch) dan 403 a lo que no parece un navegador; se reintenta UNA vez con
+        # cabeceras genéricas de navegador. Si sigue en 403, sube y comprobar_linea dice «403 del sitio».
+        r = opener.open(urllib.request.Request(url, headers=CABECERAS_NAVEGADOR), timeout=timeout)
+    with r:
         final = r.geturl()
         cuerpo = cuerpo_de(r.read(400_000))
     return final, titulo_de_pagina(cuerpo), cuerpo
@@ -402,6 +419,9 @@ def comprobar_linea(linea, hoy=None, abrir_url=None, desde=None, urls_previas=No
         except urllib.error.HTTPError as e:
             if e.code in (404, 410):
                 r.update(resultado="no_hecho", motivo=f"la URL no existe (HTTP {e.code})")
+            elif e.code == 403:
+                # #1487: 403 también con cabeceras de navegador: es un hueco de la fuente, no del ítem
+                r.update(resultado="incierto", motivo="403 del sitio: no deja leer la página, ni como navegador")
             else:
                 r.update(resultado="incierto", motivo=f"no se pudo abrir: HTTP {e.code}")
         except ValueError as e:

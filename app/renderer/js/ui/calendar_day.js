@@ -9,13 +9,121 @@
    estaba.
    ============================================================ */
 
-import { fmtWhen, fmtDate, esc, projectColor } from '../util.js';
-import { t as tr } from '../i18n.js'; // #314
+import { fmtWhen, esc, projectColor } from '../util.js';
+import { t as tr, getLang, diaCorto, diaLargo, mesLargo } from '../i18n.js'; // #314
 
 /* kind=closed (contrato del 3-sep): el trabajo hecho del día se ve, tachado, y no se toca */
 export const isClosed = (it) => it.kind === 'closed';
-/* vencida = la ocurrencia real de una vencida; ni cerradas ni proyecciones */
-export const isOverdue = (it) => !isClosed(it) && !it.ghost && Boolean(it.overdue_since || it.due_state === 'overdue');
+/* c3 (#1515): una ficha (un día de una tarea que se repite) no vence: se queda NO CUMPLIDA en su día.
+   Lo demás (una tarea suelta con fecha) sigue diciendo vencida por due_state. */
+export const isFicha = (it) => it.instance_id != null;
+export const isFranja = (it) => it.tipo === 'franja';
+export const isOverdue = (it) =>
+  !isClosed(it) && (isFicha(it) ? it.estado === 'no_cumplida' : it.due_state === 'overdue');
+/* movida a mano: el día tiene hora o fecha propias, distintas de las de su plantilla */
+export const isMoved = (it) =>
+  isFicha(it) &&
+  Boolean(it.tocada) &&
+  ((it.hora_plantilla && it.start !== it.hora_plantilla) || (it.fecha_plantilla && it.date !== it.fecha_plantilla));
+/* hecha tarde: se marcó otro día, después del suyo (estaba no cumplida) */
+export const isLate = (it) => it.estado === 'hecha' && Boolean(it.hecha_at) && it.hecha_at.slice(0, 10) > it.date;
+/* #1547 (Lienzo, 10-dic): hecha SOLA, al acabar su hora (la marcó FarOS, no alguien). Se pinta apagada: el verde
+   sigue queriendo decir que alguien lo hizo */
+export const isSola = (it) => it.estado === 'hecha' && Boolean(it.autocompleta) && it.hecha_por === 'faros';
+/* c3: las fechas, por Intl en el idioma activo (i18n.js: nunca por catálogo). Las frases que llevan
+   fechas van ENTERAS por idioma con L(es, en): partirlas y traducir los trozos cuela un «and» en una
+   frase en español. Lo fijo va por el catálogo (locales/en.json) con tr(). */
+export const L = (es, en) => (getLang() === 'en' ? en : es);
+const dOf = (iso) => new Date(iso.slice(0, 10) + 'T00:00:00');
+/* «jueves 10» / «Thursday 10» (o «jue 10» / «Thu 10», el corto del móvil) */
+export function diaNombre(iso, corto = false) {
+  const d = dOf(iso);
+  return `${(corto ? diaCorto : diaLargo)(d.getDay())} ${d.getDate()}`;
+}
+/* «1 de enero» / «January 1» */
+export function diaMes(iso) {
+  const d = dOf(iso);
+  return L(`${d.getDate()} de ${mesLargo(d.getMonth())}`, `${mesLargo(d.getMonth())} ${d.getDate()}`);
+}
+/* «el viernes 11 a las 19:40» / «on Friday 11 at 19:40» (con el mes si no es el del día de la ficha) */
+export function fechaHora(iso, refDate) {
+  const d = dOf(iso);
+  const conMes = !refDate || refDate.slice(5, 7) !== iso.slice(5, 7);
+  const hora = iso.length > 10 ? iso.slice(11, 16) : '';
+  const dia = diaLargo(d.getDay());
+  return L(
+    `el ${dia} ${d.getDate()}${conMes ? ` de ${mesLargo(d.getMonth())}` : ''}${hora ? ` a las ${hora}` : ''}`,
+    `on ${dia}${conMes ? ` ${mesLargo(d.getMonth())}` : ''} ${d.getDate()}${hora ? ` at ${hora}` : ''}`,
+  );
+}
+/* lo que dice la tarjeta de una ficha, en una palabra: su estado, o de dónde la movieron */
+export function fichaLabel(it) {
+  if (isSola(it)) return { cls: 'is-hecha is-sola', text: tr('Hecha sola') };
+  if (it.estado === 'hecha')
+    return isLate(it)
+      ? {
+          cls: 'is-hecha is-tarde',
+          text: L(`hecha a las ${it.hecha_at.slice(11, 16)}`, `done at ${it.hecha_at.slice(11, 16)}`),
+        }
+      : { cls: 'is-hecha', text: tr('Hecha') };
+  if (it.estado === 'no_cumplida') return { cls: 'is-miss', text: tr('No cumplida') };
+  if (isMoved(it)) {
+    const otroDia = it.fecha_plantilla && it.date !== it.fecha_plantilla;
+    return {
+      cls: 'is-moved',
+      text: otroDia
+        ? L(`era del ${diaNombre(it.fecha_plantilla, true)}`, `was ${diaNombre(it.fecha_plantilla, true)}`)
+        : L(`era ${it.hora_plantilla}`, `was ${it.hora_plantilla}`),
+    };
+  }
+  return { cls: '', text: '' };
+}
+/* clases de estado de una ficha (las tarjetas de Día, Semana y la lista del Mes las comparten) */
+export function fichaClasses(it) {
+  if (!isFicha(it)) return '';
+  const l = fichaLabel(it);
+  return ` is-ficha${l.cls ? ' ' + l.cls : ''}${isMoved(it) && l.cls !== 'is-moved' ? ' is-moved' : ''}${it.sin_dueno ? ' is-sin-dueno' : ''}`;
+}
+/* title / aria-label: lo que la tarjeta dice corto, entero (Lienzo: la fecha de «hecha tarde», completa) */
+export function fichaTitle(it) {
+  if (!isFicha(it)) return '';
+  const l = fichaLabel(it);
+  const full = isLate(it)
+    ? L('Hecha tarde: ', 'Done late: ') + fechaHora(it.hecha_at, it.date)
+    : isSola(it)
+      ? tr('Hecha sola al acabar su hora')
+      : l.text;
+  return [full, it.sin_dueno ? tr('de quién la coja') : ''].filter(Boolean).join(' · ');
+}
+/* c3 (Lienzo, 10-dic): en la Semana, el estado del día es un glifo de 12 px con el color del estado
+   (✓ hecha, ✕ no cumplida, reloj para la hecha tarde); la palabra entera va en title/aria-label */
+const GLYPH = {
+  hecha: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  sola: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  miss: '<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>',
+  tarde: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
+};
+export function fichaGlyph(it) {
+  const k =
+    it.estado === 'hecha'
+      ? isSola(it)
+        ? 'sola'
+        : isLate(it)
+          ? 'tarde'
+          : 'hecha'
+      : it.estado === 'no_cumplida'
+        ? 'miss'
+        : null;
+  return k ? `<svg class="glyph glyph--${k}" viewBox="0 0 24 24" aria-hidden="true">${GLYPH[k]}</svg>` : '';
+}
+/* el icono de repetir y los de la franja: SVG propios de un solo trazo (los del boceto) */
+export const ICON_REP =
+  '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a3 3 0 0 1 3-3h15"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a3 3 0 0 1-3 3H3"/></svg>';
+const ICON_CUP =
+  '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h13v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z"/><path d="M17 11h1.5a2.5 2.5 0 0 1 0 5H17"/><path d="M8 3c0 1.5 1 1.5 1 3M12 3c0 1.5 1 1.5 1 3"/></svg>';
+const ICON_MOON =
+  '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg>';
+export const franjaIcon = (title) => (/siesta|dormir|sueño|noche|descansar/i.test(title ?? '') ? ICON_MOON : ICON_CUP);
 export function closedLine(it) {
   const when = it.closed_at ? fmtWhen(it.closed_at) : '';
   return `${STATUS_LABEL[it.status] ?? it.status}${when ? ' · ' + when : ''}`;
@@ -43,7 +151,7 @@ export const DEFAULT_DUR = 60;
 const DAY_FROM = 7,
   DAY_TO = 22; // horas visibles por defecto; se abren si hay algo fuera
 
-let handlers = null; // { onOpen(ticketId), onSchedule(item, patch) → Promise, onStamp(item), todayISO() }
+let handlers = null; // { onOpen(ticketId, item), onSchedule(item, patch) → Promise, todayISO() }
 export let dragItem = null; // { ticket_id, owner, date, cadence, timed, duration } — arrastre en curso (Día y Semana)
 export function getDrag() {
   return dragItem;
@@ -83,14 +191,21 @@ export function renderDay(body, state) {
 
   const lanes = data.lanes ?? [];
   const slots = data.slots ?? [];
-  const items = (data.items ?? []).filter((it) => it.date === date);
+  const dayAll = (data.items ?? []).filter((it) => it.date === date && it.estado !== 'anulada');
+  /* c3: la franja es el fondo de su carril, no una tarjeta: va aparte */
+  const franjas = dayAll.filter((it) => isFranja(it) && it.start);
+  const items = dayAll.filter((it) => !isFranja(it));
   const timed = items.filter((it) => it.start);
   const loose = items.filter((it) => !it.start);
+  /* el hueco que dejó un día movido a mano (solo un trazo). Solo si se movió DENTRO de su día: así el
+     hueco y su tarjeta («era 16:30») están en la misma columna. Si se fue a otro día, su tarjeta dice allí
+     «era del jue 10», y un trazo suelto aquí no diría de quién es (Lienzo, 10-dic) */
+  const wasSlots = items.filter((it) => isMoved(it) && it.fecha_plantilla === date && it.hora_plantilla && it.start);
 
   /* rango de horas: el de la Casa, abierto si hay algo fuera */
   let hFrom = DAY_FROM,
     hTo = DAY_TO;
-  for (const it of timed) {
+  for (const it of [...timed, ...franjas]) {
     hFrom = Math.min(hFrom, Math.floor(toMin(it.start) / 60));
     hTo = Math.max(hTo, Math.ceil((toMin(it.start) + durationOf(it)) / 60));
   }
@@ -107,7 +222,8 @@ export function renderDay(body, state) {
      (y admite que le suelten una tarea de otro, #924) — y eso cabe en 96 px.
      Repartir por igual era gastar el 80 % del ancho en carriles vacíos y obligar a truncar
      los títulos del único que trabajaba ese día. */
-  const laneCount = Object.fromEntries(lanes.map((l) => [l, items.filter((it) => it.owner === l).length]));
+  /* c3: un carril con solo una franja (el descanso de Pepe) también tiene algo que decir: cuenta para el ancho */
+  const laneCount = Object.fromEntries(lanes.map((l) => [l, dayAll.filter((it) => it.owner === l).length]));
   /* #795: lo mismo con los solapes. El carril con más tareas a la vez se ensancha (cada
      subcolumna, al menos SUBCOL_MIN_PX) y, si no cabe, la rejilla se desliza de lado.
      No se esconde ninguna tarea. */
@@ -207,6 +323,9 @@ export function renderDay(body, state) {
       s.title = `franja de la Casa ${a}–${b}`;
       col.appendChild(s);
     }
+    /* c3: las franjas de este agente (descanso, siesta…), de fondo; lo que cae encima va por delante */
+    for (const it of franjas.filter((x) => x.owner === l)) col.appendChild(renderFranja(it, hFrom, HOUR_H, true));
+    for (const it of wasSlots.filter((x) => x.owner === l)) col.appendChild(renderWasSlot(it, hFrom, HOUR_H));
     /* líneas de hora */
     for (let i = 0; i < hours.length; i++) {
       const ln = document.createElement('div');
@@ -343,16 +462,24 @@ function statusLine(it) {
 }
 export function badges(it) {
   const b = [];
-  /* vencida solo la ocurrencia real: una proyección (ghost) de una vencida no está vencida */
-  if (it.overdue_since)
-    b.push(`<span class="badge badge--overdue">▲ ${tr('vencida desde')} ${esc(fmtDate(it.overdue_since))}</span>`);
-  else if (it.due_state === 'overdue' && !it.ghost)
+  /* c3: una ficha no vence (su estado lo dice el color de la tarjeta); vencida es de las tareas sueltas */
+  if (!isFicha(it) && it.due_state === 'overdue')
     b.push(`<span class="badge badge--overdue">${tr('▲ vencida')}</span>`); // #497: la semana pinta despues del recorrido
-  if (it.cadence_days)
-    b.push(`<span class="badge badge--recur">↻ ${it.cadence_days} d${it.ghost ? ' · prevista' : ''}</span>`);
+  if (it.sin_dueno) b.push(`<span class="badge badge--anyone">${tr('de quién la coja')}</span>`);
   if (it.all_day) b.push(`<span class="badge badge--recur">todo el día</span>`);
   return b.join('');
 }
+/* c3: lo que dice el estado de la tarjeta. Una ficha pendiente no repite el estado de su plantilla
+   («Aceptada» no dice nada de ESE día): dice solo lo que le ha pasado */
+export function stateText(it) {
+  if (isClosed(it)) return '✓ ' + esc(closedLine(it));
+  if (isFicha(it)) return esc(fichaLabel(it).text);
+  return esc(STATUS_LABEL[it.status] ?? it.status);
+}
+/* se puede arrastrar: ni cerrada, ni de solo lectura, ni una ficha hecha A MANO (es historial). Una hecha SOLA
+   sí (#1559, Pepe 11-dic: sus descansos no son un horario protegido); llevada a una hora que no ha pasado, el
+   motor la devuelve a pendiente (#1558) */
+export const canDrag = (it) => !isClosed(it) && !it.readonly && (it.estado !== 'hecha' || isSola(it));
 export function projectStripe(it) {
   return projectColor({ id: it.project_id });
 }
@@ -360,21 +487,66 @@ export function projectStripe(it) {
 /* chip de la banda sin hora */
 export function renderChip(it, { pointer = false } = {}) {
   const el = document.createElement('article');
-  el.className = `day__chip${it.ghost ? ' is-ghost' : ''}${isClosed(it) ? ' is-closed' : ''}${isOverdue(it) ? ' is-overdue' : ''}`;
+  el.className = `day__chip${isClosed(it) ? ' is-closed' : ''}${isOverdue(it) ? ' is-overdue' : ''}${fichaClasses(it)}`;
   el.dataset.id = it.ticket_id;
+  if (isFicha(it)) el.dataset.ficha = it.instance_id;
   el.tabIndex = 0;
   el.setAttribute('role', 'button');
-  el.setAttribute('aria-label', `${it.title} — ${tr('sin hora. Abrir detalle')}`);
+  el.setAttribute(
+    'aria-label',
+    `${it.title}${isFicha(it) && fichaTitle(it) ? ', ' + fichaTitle(it) : ''} — ${tr('sin hora. Abrir detalle')}`,
+  );
+  if (isFicha(it) && fichaTitle(it)) el.title = `${it.title} · ${fichaTitle(it)}`;
   el.style.setProperty('--stripe', projectStripe(it));
   el.innerHTML = `
-    <div class="day__chip-title">${esc(it.title)}</div>
-    <div class="day__chip-meta">${isClosed(it) ? '' : badges(it)}<span class="day__status">${isClosed(it) ? '✓ ' + esc(closedLine(it)) : esc(STATUS_LABEL[it.status] ?? it.status)}</span></div>
+    <div class="day__chip-title">${isFicha(it) ? ICON_REP : ''}${esc(it.title)}</div>
+    <div class="day__chip-meta">${isClosed(it) ? '' : badges(it)}<span class="day__status">${stateText(it)}</span></div>
     ${!isClosed(it) && statusLine(it) ? `<div class="day__change">${statusLine(it)}</div>` : ''}`;
   wireOpen(el, it);
-  if (!it.ghost && !isClosed(it) && !it.readonly) {
-    (pointer ? makeDayDraggable : makeDraggable)(el, it); // el Día arrastra por puntero; el Mes, todavía nativo
-    el.appendChild(recurrenceActions(it));
-  }
+  if (canDrag(it)) (pointer ? makeDayDraggable : makeDraggable)(el, it); // el Día arrastra por puntero; el Mes, todavía nativo
+  return el;
+}
+
+/* c3: la franja, de fondo en su columna. Sin sombra, sin filete de color, sin estado, sin vencimiento.
+   Al tocarla se abre su ficha. withTime: en el Día cabe la hora; en la Semana, solo el nombre. */
+export function renderFranja(it, hFrom, hourH, withTime = false) {
+  const s = toMin(it.start),
+    dur = Math.max(durationOf(it), MIN_DUR);
+  const el = document.createElement('div');
+  el.className = `day__franja${(dur / 60) * hourH >= 40 ? ' is-tall' : ''}`;
+  el.dataset.id = it.ticket_id;
+  el.dataset.ficha = it.instance_id;
+  el.style.top = `${((s - hFrom * 60) / 60) * hourH}px`;
+  el.style.height = `${(dur / 60) * hourH}px`;
+  const end = it.end ?? toHHMM(Math.min(s + dur, 24 * 60 - 1));
+  el.tabIndex = 0;
+  el.setAttribute('role', 'button');
+  el.setAttribute(
+    'aria-label',
+    `${it.title}, ${tr('franja')} ${it.start}–${end} · ${it.owner ?? ''}. ${tr('Abrir su ficha')}`,
+  );
+  el.title = `${it.title} · ${it.start}–${end} · ${it.owner ?? ''}`;
+  el.innerHTML = `${franjaIcon(it.title)}<span class="day__franja-name">${esc(it.title)}${withTime ? `<span class="day__franja-time"> · ${esc(it.start)}–${esc(end)}</span>` : ''}</span>`;
+  el.addEventListener('click', () => handlers.onOpen(it.ticket_id, it));
+  el.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      handlers.onOpen(it.ticket_id, it);
+    }
+  });
+  return el;
+}
+
+/* c3: el hueco original de un día movido a mano: un trazo discontinuo, sin tarjeta */
+export function renderWasSlot(it, hFrom, hourH) {
+  const s = toMin(it.hora_plantilla),
+    dur = Math.max(durationOf(it), MIN_DUR);
+  const el = document.createElement('div');
+  el.className = 'was-slot';
+  el.setAttribute('aria-hidden', 'true');
+  el.title = L(`${it.title}: le tocaba a las ${it.hora_plantilla}`, `${it.title}: it was due at ${it.hora_plantilla}`);
+  el.style.top = `${((s - hFrom * 60) / 60) * hourH}px`;
+  el.style.height = `${(dur / 60) * hourH}px`;
   return el;
 }
 
@@ -389,11 +561,15 @@ function renderEvent(it, hFrom, colIdx, colCount) {
   const px = (dur / 60) * HOUR_H;
   const fit =
     px < 28 ? ' is-fit-micro' : px < 50 ? ' is-fit-xs' : px < 70 ? ' is-fit-sm' : px < 112 ? ' is-fit-md' : '';
-  el.className = `day__ev day__ev--${it.status}${it.ghost ? ' is-ghost' : ''}${isClosed(it) ? ' is-closed' : ''}${isOverdue(it) ? ' is-overdue' : ''}${fit}`;
+  el.className = `day__ev day__ev--${it.status}${isClosed(it) ? ' is-closed' : ''}${isOverdue(it) ? ' is-overdue' : ''}${fichaClasses(it)}${fit}`;
   el.dataset.id = it.ticket_id;
+  if (isFicha(it)) el.dataset.ficha = it.instance_id;
   el.tabIndex = 0;
   el.setAttribute('role', 'button');
-  el.setAttribute('aria-label', `${it.title}, ${it.start}${it.end ? '–' + it.end : ''}. ${tr('Abrir detalle')}`);
+  el.setAttribute(
+    'aria-label',
+    `${it.title}, ${it.start}${it.end ? '–' + it.end : ''}${fichaTitle(it) ? ', ' + fichaTitle(it) : ''}. ${tr('Abrir detalle')}`,
+  );
   el.style.setProperty('--stripe', projectStripe(it));
   el.style.top = `${((s - hFrom * 60) / 60) * HOUR_H}px`;
   el.style.height = `${(dur / 60) * HOUR_H}px`;
@@ -405,123 +581,55 @@ function renderEvent(it, hFrom, colIdx, colCount) {
      el rango completo se come la fila, así que se queda solo la hora de inicio. */
   const timeLabel = colCount >= 3 ? esc(it.start) : `${esc(it.start)}–${esc(end)}`;
   el.dataset.cols = Math.min(colCount, 4); // el CSS mide el carril y deduce el ancho real
-  el.title = it.title;
+  el.title = fichaTitle(it) ? `${it.title} · ${fichaTitle(it)}` : it.title;
   el.innerHTML = `
-    <div class="day__ev-time">${timeLabel} <span class="day__status">${isClosed(it) ? '✓ ' + esc(closedLine(it)) : esc(STATUS_LABEL[it.status] ?? it.status)}</span></div>
-    <div class="day__ev-title">${esc(it.title)}</div>
+    <div class="day__ev-time">${isFicha(it) ? ICON_REP : ''}${timeLabel} <span class="day__status">${stateText(it)}</span></div>
+    <div class="day__ev-title">${
+      isFicha(it)
+        ? /* c3: en una tarjeta corta la fila de la hora no se pinta; el icono y el estado suben al título */
+          `<span class="day__ev-ico">${ICON_REP}</span><span class="day__ev-tt">${esc(it.title)}</span>${
+            stateText(it) ? `<span class="day__status day__ev-flag">${stateText(it)}</span>` : ''
+          }`
+        : esc(it.title)
+    }</div>
     <div class="day__ev-meta">${isClosed(it) ? '' : badges(it)}</div>
     ${!isClosed(it) && statusLine(it) ? `<div class="day__change">${statusLine(it)}</div>` : ''}
-    ${it.ghost || isClosed(it) ? '' : '<div class="day__ev-handle" title="estirar para cambiar la duración" aria-hidden="true"></div>'}`;
+    ${canDrag(it) ? '<div class="day__ev-handle" title="estirar para cambiar la duración" aria-hidden="true"></div>' : ''}`;
   wireOpen(el, it);
-  if (!it.ghost && !isClosed(it) && !it.readonly) {
+  if (canDrag(it)) {
     makeDayDraggable(el, it);
     wireStretch(el, it, dur);
-    /* T2.2-B: las acciones ya no viven dentro de la caja (antes: absolute+bottom, opacas,
-       envolviendo a 3 filas y tapando el título de su propia tarjeta). Ahora son un popover
-       bajo la tarjeta, visible solo con hover o foco — por eso ya no dependen de la altura. */
-    el.insertBefore(recurrenceActions(it), el.querySelector('.day__ev-handle'));
   }
   return el;
-}
-
-/* ---------------- T2.9: operar la recurrente desde su fecha ----------------
-   Solo en la ocurrencia REAL (ghost=false, la próxima). Estampar = completar con
-   evidencia (el motor la devuelve a su ciclo). Mover la próxima = POST /shift_next
-   (la cadencia no cambia). Hora preferida = PATCH preferred_time. Los ghosts se
-   miran, no se operan. */
-export function recurrenceActions(it) {
-  const wrap = document.createElement('div');
-  if (!it.cadence_days || it.ghost) return wrap;
-  wrap.className = 'day__acts';
-  wrap.innerHTML = `
-    <button type="button" class="day__act day__act--stamp" title="completar con evidencia: vuelve a su ciclo">✓ Estampar…</button>
-    <button type="button" class="day__act" data-act="next" title="mover solo la próxima ocurrencia; la cadencia no cambia">→ Próxima…</button>
-    <button type="button" class="day__act" data-act="time" title="hora preferida de esta recurrente">⏰ Hora…</button>
-    <form class="day__act-form" data-form="next" hidden>
-      <input type="date" min="${handlers.todayISO()}" value="${esc(it.date)}" aria-label="Mover la próxima a">
-      <button type="submit" class="btn btn--primary btn--sm">Mover</button>
-      <span class="hint">solo la próxima</span>
-    </form>
-    <form class="day__act-form" data-form="time" hidden>
-      <input type="time" value="${esc(it.preferred_time ?? it.start ?? '')}" aria-label="Hora preferida">
-      <button type="submit" class="btn btn--primary btn--sm">Guardar</button>
-      <button type="button" class="btn btn--ghost btn--sm" data-clear>Sin hora</button>
-    </form>`;
-  const stop = (e) => e.stopPropagation();
-  wrap.addEventListener('click', stop);
-  wrap.addEventListener('keydown', stop);
-  wrap.addEventListener('dragstart', (e) => e.preventDefault());
-  const forms = { next: wrap.querySelector('[data-form="next"]'), time: wrap.querySelector('[data-form="time"]') };
-  wrap.querySelectorAll('[data-act]').forEach((b) =>
-    b.addEventListener('click', () => {
-      const f = forms[b.dataset.act];
-      const open = f.hidden;
-      Object.values(forms).forEach((x) => {
-        x.hidden = true;
-      });
-      f.hidden = !open;
-      if (open) f.querySelector('input').focus();
-    }),
-  );
-  wrap.querySelector('.day__act--stamp').addEventListener('click', () => handlers.onStamp(it));
-  forms.next.addEventListener('submit', (e) => {
-    e.preventDefault();
-    const date = forms.next.querySelector('input').value;
-    if (!date || date === it.date) {
-      forms.next.hidden = true;
-      return;
-    }
-    markPending(it.ticket_id, true);
-    handlers
-      .onSchedule(
-        {
-          ticket_id: it.ticket_id,
-          owner: it.owner,
-          date: it.date,
-          cadence: true,
-          timed: Boolean(it.start),
-          duration: durationOf(it),
-        },
-        { date },
-      ) // solo la fecha: la hora preferida no se toca
-      .finally(() => markPending(it.ticket_id, false));
-  });
-  const saveTime = (value) => {
-    markPending(it.ticket_id, true);
-    handlers
-      .onSchedule(
-        {
-          ticket_id: it.ticket_id,
-          owner: it.owner,
-          date: it.date,
-          cadence: true,
-          timed: Boolean(it.start),
-          duration: durationOf(it),
-        },
-        { date: it.date, start: value || null, preferredOnly: true },
-      )
-      .finally(() => markPending(it.ticket_id, false));
-  };
-  forms.time.addEventListener('submit', (e) => {
-    e.preventDefault();
-    saveTime(forms.time.querySelector('input').value);
-  });
-  forms.time.querySelector('[data-clear]').addEventListener('click', () => saveTime(''));
-  return wrap;
 }
 
 function wireOpen(el, it) {
   el.addEventListener('click', (e) => {
     if (el.classList.contains('is-stretching') || e.target.classList.contains('day__ev-handle')) return;
     if (el._justDragged) return; // el clic que cierra un arrastre no abre el panel
-    handlers.onOpen(it.ticket_id);
+    handlers.onOpen(it.ticket_id, it);
   });
   el.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
-      handlers.onOpen(it.ticket_id);
+      handlers.onOpen(it.ticket_id, it);
     }
   });
+}
+
+/* c3: lo que el arrastre le pasa a onSchedule. Una ficha lleva su día (instance_id y la hora de su
+   plantilla): mover una ficha es mover SOLO ese día */
+function dragInfo(it, duration) {
+  return {
+    ticket_id: it.ticket_id,
+    owner: it.owner,
+    date: it.date,
+    cadence: Boolean(it.cadence_days),
+    timed: Boolean(it.start),
+    duration,
+    instance_id: it.instance_id ?? null,
+    item: it,
+  };
 }
 
 /* ---------------- arrastre (misma mecánica que el kanban: solo affordance) ---------------- */
@@ -534,14 +642,7 @@ export function makeDraggable(el, it) {
       e.preventDefault();
       return;
     }
-    dragItem = {
-      ticket_id: it.ticket_id,
-      owner: it.owner,
-      date: it.date,
-      cadence: Boolean(it.cadence_days),
-      timed: Boolean(it.start),
-      duration: durationOf(it),
-    };
+    dragItem = dragInfo(it, durationOf(it));
     el.classList.add('is-dragging');
     /* T2.3: la banda «sin hora» vacía no se pinta (el dueño: «eso no debería existir»), pero
        es el sitio donde se suelta para QUITAR la hora. Se enseña mientras dura el
@@ -607,7 +708,7 @@ export function makeDayDraggable(el, it, opts = {}) {
   el.addEventListener('dragstart', (e) => e.preventDefault()); // ni una imagen nativa de arrastre
   el.addEventListener('pointerdown', (down) => {
     if (down.button !== 0 || !down.isPrimary) return;
-    if (down.target.closest('.day__ev-handle, .day__acts, button, input, form')) return;
+    if (down.target.closest('.day__ev-handle, button, input, form')) return;
     if (el.classList.contains('is-stretching')) return;
     const touch = down.pointerType === 'touch';
     const x0 = down.clientX,
@@ -760,14 +861,7 @@ export function makeDayDraggable(el, it, opts = {}) {
         el._justDragged = false;
       }, 0);
       if (!drop || !t || !cfg.allowed(t, it)) return;
-      const d = {
-        ticket_id: it.ticket_id,
-        owner: it.owner,
-        date: it.date,
-        cadence: Boolean(it.cadence_days),
-        timed: Boolean(it.start),
-        duration,
-      };
+      const d = dragInfo(it, duration);
       const patch = cfg.toPatch(t, m, it, duration);
       if (!patch) return;
       markPending(it.ticket_id, true);
@@ -822,12 +916,7 @@ function wireStretch(el, it, dur0) {
       setTimeout(() => el.classList.remove('is-stretching'), 0);
       if (dur === dur0) return;
       markPending(it.ticket_id, true);
-      handlers
-        .onSchedule(
-          { ticket_id: it.ticket_id, owner: it.owner, cadence: Boolean(it.cadence_days) },
-          { duration_min: dur },
-        )
-        .finally(() => markPending(it.ticket_id, false));
+      handlers.onSchedule(dragInfo(it, dur0), { duration_min: dur }).finally(() => markPending(it.ticket_id, false));
     };
     handle.addEventListener('pointermove', move);
     handle.addEventListener('pointerup', up);

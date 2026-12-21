@@ -85,6 +85,7 @@ TEXTOS = {
     "en": {
         "projects": ["Platform", "Website", "Research"],
         "t_recurring": "Weekly database backup",
+        "t_descanso": "Break",
         "t_unplaced": "Prune the stale branches",
         "t_unplaced2": "Review the dependency alerts",
         "t_recurring_crit": "backup file present in the archive and restore test passing",
@@ -130,6 +131,7 @@ TEXTOS = {
     "es": {
         "projects": ["Plataforma", "Web", "Investigación"],
         "t_recurring": "Copia semanal de la base de datos",
+        "t_descanso": "Descanso",
         "t_unplaced": "Podar las ramas viejas",
         "t_unplaced2": "Revisar los avisos de dependencias",
         "t_recurring_crit": "fichero de copia en el archivo y prueba de restauración en verde",
@@ -449,9 +451,15 @@ def construir(owner: str, agents: list[str], lang: str) -> dict[str, object]:
     libres = ["08:30", "10:30", "11:30", "13:00", "14:30", "16:00", "17:30", "18:30"]
     ocupadas = {t["scheduled_at"][11:16] for t in todos if t["scheduled_at"]}
     turno = (h for h in libres if h not in ocupadas)
+    hora_hoy = {}
     for t in todos:
         cuando = t["scheduled_at"] or (f"{t['due_at']}T{next(turno, '18:00')}" if t["due_at"] else None)
         if not cuando:
+            continue
+        if t["cadence_days"]:
+            # c3 (#1515): una recurrente no sale como ticket sino por sus fichas (abajo), como en agenda.py.
+            # Su hueco del reparto se gasta igual, para que las demás no cambien de hora.
+            hora_hoy[t["id"]] = cuando[11:16]
             continue
         cal_items.append(
             {
@@ -476,80 +484,69 @@ def construir(owner: str, agents: list[str], lang: str) -> dict[str, object]:
                 "occurrence_n": None,
             }
         )
-    # LAS OCURRENCIAS PROYECTADAS CUBREN EL RANGO ENTERO, no dos sueltas. No es rellenar:
-    # es lo que hace el motor — una recurrente semanal proyecta su cadencia por delante, y
-    # el calendario existe para ensenar eso. Con dos, la vista Mes salia casi en blanco y
-    # un mes vacio en el README no dice «sistema joven», dice «sistema sin usar».
-    for n in range(1, 5):
+    # c3 (#1515): LAS QUE SE REPITEN SON FICHAS, una por día, con la forma de agenda._ficha_items: instance_id,
+    # estado (pendiente | hecha | no_cumplida), tocada, tipo (tarea | franja) y la hora y el día de su plantilla
+    # (para «era 03:30»). Ya no hay proyecciones (ghost) ni «vencida desde» (overdue_since): un día que pasa sin
+    # hacerse se queda NO CUMPLIDO en su día. Cubren el rango entero, como las genera el motor (4 semanas).
+    # Enseñan los estados: la copia semanal, hecha la semana pasada y hoy movida a mano a otra hora; la de los
+    # avisos, no cumplida la semana pasada. Las dos «por ubicar» siguen sin hora (su plantilla no la tiene).
+    fichas = [
+        # (ticket, título, dueño, proyecto, prioridad, hora de la plantilla, duración, día, hora, estado, hecha_at)
+        (104, T["t_recurring"], a4, 1, "media", "03:30", 30, -7, "03:30", "hecha", dt(-7, "03:42:00")),
+        (104, T["t_recurring"], a4, 1, "media", "03:30", 30, 0, hora_hoy.get(104, "03:30"), "pendiente", None),
+        *[(104, T["t_recurring"], a4, 1, "media", "03:30", 30, n, "03:30", "pendiente", None) for n in (7, 14, 21)],
+        *[(110, T["t_unplaced"], a1, 1, "baja", None, 60, n, None, "pendiente", None) for n in (0, 7, 14, 21)],
+        (111, T["t_unplaced2"], a2, 2, "media", None, 60, -7, None, "no_cumplida", None),
+        *[(111, T["t_unplaced2"], a2, 2, "media", None, 60, n, None, "pendiente", None) for n in (0, 7, 14, 21)],
+    ]
+    # #1547 (Pepe, 10-dic): el descanso de cada día laborable SE COMPLETA SOLO al acabar su hora (autocompleta). Esta
+    # semana: el lunes, hecho solo a las 12:30 (hecha_por «faros»); el martes, marcado a mano antes de su hora; hoy y
+    # los que vienen, pendientes («Se marcará hecha sola a las 12:30»). Pintan la hecha sola al lado de la de a mano.
+    solas = {-2: ("hecha", dt(-2, "12:30:00"), "faros"), -1: ("hecha", dt(-1, "12:10:00"), owner)}
+    for n in (-2, -1, 0, 1, 2):
+        estado, hecha_at, _ = solas.get(n, ("pendiente", None, None))
+        fichas.append((112, T["t_descanso"], owner, 2, "baja", "12:00", 30, n, "12:00", estado, hecha_at))
+    extra = {(112, d(n)): {"cadence_days": 1, "autocompleta": True} for n in (-2, -1, 0, 1, 2)}
+    extra |= {(112, d(n)): {**extra[(112, d(n))], "hecha_por": por} for n, (_, _, por) in solas.items()}
+    for i, (tid, titulo, dueno, proyecto, prio, hora_pl, dur, n, hora, estado, hecha_at) in enumerate(fichas):
+        fin = None
+        if hora:
+            m = int(hora[:2]) * 60 + int(hora[3:]) + dur
+            fin = f"{m // 60:02d}:{m % 60:02d}" if m < 24 * 60 else "23:59"
         cal_items.append(
             {
-                "ticket_id": 104,
+                "ticket_id": tid,
                 "plan_key": None,
-                "title": T["t_recurring"],
-                "owner": a4,
-                "project_id": 1,
+                "title": titulo,
+                "owner": dueno,
+                "project_id": proyecto,
                 "status": "accepted",
-                "priority": "media",
-                "due_state": "ok",
+                "priority": prio,
+                "due_state": None,
                 "last_change": None,
                 "cadence_days": 7,
-                "preferred_time": "03:30",
-                "all_day": 0,
-                "duration_min": 30,
-                "kind": "ticket",
-                "date": d(7 * n),
-                "start": "03:30",
-                "end": None,
-                "ghost": True,
-                "occurrence_n": n,
+                "preferred_time": hora_pl,
+                "all_day": False,
+                "duration_min": dur,
+                "kind": "recurrence",
+                "date": d(n),
+                "start": hora,
+                "end": fin,
+                "ghost": False,
+                "occurrence_n": 0,
+                "instance_id": 900 + i,
+                "estado": estado,
+                "tocada": int(hora != hora_pl),
+                "tipo": "tarea",
+                "hora_plantilla": hora_pl,
+                "fecha_plantilla": d(n),
+                "hecha_at": hecha_at,
+                "sin_dueno": False,
+                "hecha_por": dueno if estado == "hecha" else None,  # #1547: quién la marcó (o «faros», sola)
+                "autocompleta": False,
+                **extra.get((tid, d(n)), {}),
             }
         )
-    cal_items.append(
-        {
-            "ticket_id": 110,
-            "plan_key": None,
-            "title": T["t_unplaced"],
-            "owner": a1,
-            "project_id": 1,
-            "status": "accepted",
-            "priority": "baja",
-            "due_state": "due",
-            "last_change": sin_ubicar["last_change"],
-            "cadence_days": 7,
-            "preferred_time": None,
-            "all_day": 0,
-            "duration_min": 60,
-            "kind": "ticket",
-            "date": d(0),
-            "start": None,
-            "end": None,
-            "ghost": False,
-            "occurrence_n": 0,
-        }
-    )
-    cal_items.append(
-        {
-            "ticket_id": 111,
-            "plan_key": None,
-            "title": T["t_unplaced2"],
-            "owner": a2,
-            "project_id": 2,
-            "status": "accepted",
-            "priority": "media",
-            "due_state": "due",
-            "last_change": sin_ubicar2["last_change"],
-            "cadence_days": 7,
-            "preferred_time": None,
-            "all_day": 0,
-            "duration_min": 60,
-            "kind": "ticket",
-            "date": d(0),
-            "start": None,
-            "end": None,
-            "ghost": False,
-            "occurrence_n": 0,
-        }
-    )
     calendar = {"from": d(-7), "to": d(21), "lanes": [owner, *agents], "slots": [], "items": cal_items}
 
     # --- agentes: jobs y runs -------------------------------------------

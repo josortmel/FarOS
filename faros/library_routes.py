@@ -63,7 +63,7 @@ def register(app, conn, dep, get_env) -> None:
     def abrir(row, env) -> str | None:
         pub = row["publicado"]
         if (
-            not row["interactivo"]
+            not L.es_pagina(row["ruta"])
             or not pub
             or not PUBLICADO.fullmatch(pub)
             or not env.abrir_base

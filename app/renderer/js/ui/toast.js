@@ -18,6 +18,28 @@ export function toast(text, kind = 'info', ms = 5000) {
   setTimeout(() => el.remove(), ms);
 }
 
+/* c3 (#1515): un aviso con un enlace («Cambiar del jueves 10 en adelante»). El aviso sigue sin llevarse
+   el toque (#1209); solo el enlace lo recibe. Dura más: hay que darle tiempo a leerlo y a decidir. */
+export function toastLink(text, linkText, onLink, ms = 10000) {
+  const el = document.createElement('div');
+  el.className = 'toast toast--link';
+  el.setAttribute('role', 'status');
+  const p = document.createElement('span');
+  p.textContent = t2(text);
+  const a = document.createElement('button');
+  a.type = 'button';
+  a.className = 'toast__link';
+  a.textContent = t2(linkText);
+  a.addEventListener('click', () => {
+    el.remove();
+    onLink();
+  });
+  el.append(p, a);
+  root().appendChild(el);
+  setTimeout(() => el.remove(), ms);
+  return el;
+}
+
 export function toastReject(reason) {
   const el = document.createElement('div');
   el.className = 'toast toast--reject';

@@ -64,6 +64,13 @@ def data_dir() -> Path:
     home = get("HOME")
     if home:
         return Path(home)
+    return casa_por_defecto()
+
+
+def casa_por_defecto() -> Path:
+    """La casa SIN FAROS_HOME/AGENTICOS_HOME: la de la instalación de verdad (#1534). Una copia levantada con
+    FAROS_HOME apuntando a su carpeta tiene ahí su DATA_DIR y su DEFAULT_DB, así que compararse con ellos no
+    dice nada: la casa de verdad es esta."""
     base = Path(os.environ.get("LOCALAPPDATA", str(Path.home())))
     nueva, vieja = base / "FarOS", base / "AgenticOS"
     if nueva.is_dir():

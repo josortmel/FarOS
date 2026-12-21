@@ -64,7 +64,9 @@ import {
   renderSurfaceBadge,
   renderHandoff,
 } from './ui/workflow.js';
-import { toast, toastReject } from './ui/toast.js';
+import { toast, toastReject, toastLink } from './ui/toast.js';
+import { diaNombre, L } from './ui/calendar_day.js'; // c3 (#1515)
+import { nuevaFranjaDialog } from './ui/ficha.js'; // c3 (#1515)
 import { recordar as recordarAvisosCriterio } from './ui/criterio_avisos.js'; // #1136
 import { renderDecisionsPane, resaltarPregunta } from './ui/decisions.js'; // #645
 import { initLupa } from './ui/lupa.js'; // #1320
@@ -395,6 +397,9 @@ async function requestTransition(t, target, action) {
 
 /* ---------------- panel ---------------- */
 
+/* c3 (#1515): el día (ficha) con el que se abrió la tarea que se repite: al repintar, se reabre ESE día */
+let fichaAbierta = null; // { instance_id, date } | null
+
 function reopenSelected() {
   const { selected, selectedJob, board } = getState();
   if (selectedJob != null) {
@@ -408,17 +413,18 @@ function reopenSelected() {
   }
   if (selected == null) return;
   const t = findTicket(selected) ?? findWorkflowTicket(selected);
-  if (t) openPanel(t, board ?? { projects: [] });
+  if (t) openPanel(t, board ?? { projects: [] }, { ficha: fichaAbierta });
   else if (getState().boardMode === 'calendar')
-    openTicketById(selected); // T2.5: abierto desde el calendario, fuera de la foto del kanban
+    openTicketById(selected, fichaAbierta); // T2.5: abierto desde el calendario, fuera de la foto del kanban
   else {
     closePanel();
     setState({ selected: null });
   }
 }
 
-/* T2.5: el calendario enseña ocurrencias, no tickets — el panel pide el ticket entero */
-async function openTicketById(id) {
+/* T2.5: el calendario enseña ocurrencias, no tickets — el panel pide el ticket entero.
+   c3: si se abrió un día (ficha), el panel lo recibe y abre ESE día; opts = { pos, prefill } */
+async function openTicketById(id, ficha = null, opts = {}) {
   try {
     const t = findTicket(id) ?? findWorkflowTicket(id) ?? (await api().ticket(id));
     if (!t) {
@@ -426,11 +432,59 @@ async function openTicketById(id) {
       setState({ selected: null });
       return;
     }
+    fichaAbierta = ficha;
     setState({ selected: id });
-    openPanel(t, getState().board ?? { projects: [] });
+    openPanel(t, getState().board ?? { projects: [] }, { ficha, ...opts });
   } catch (err) {
     toast(`${tr('No se pudo abrir la tarea:')} ${humanError(err)}`, 'reject');
   }
+}
+
+/* ---------------- c3 (#1515): mover un día de una que se repite ----------------
+   PATCH /api/fichas/{id} con lo que cambió (fecha, hora, duración, dueño). Después, el aviso con el
+   enlace que abre la ficha en la otra posición, ya rellena con el mismo cambio para toda la serie. */
+async function moverFicha(d, patch, agent) {
+  const it = d.item;
+  if ('start' in patch && !patch.start && patch.duration_min == null) {
+    toast('Un día de una tarea que se repite no se queda sin hora: suéltalo en una hora.', 'info');
+    return;
+  }
+  const body = { agent };
+  if (patch.date && patch.date !== it.date) body.fecha = patch.date;
+  if (patch.start && patch.start !== it.start) body.hora = patch.start;
+  if (patch.duration_min != null && Number(patch.duration_min) !== Number(it.duration_min))
+    body.duracion_min = patch.duration_min;
+  if (patch.owner && patch.owner !== it.owner) body.owner = patch.owner;
+  if (Object.keys(body).length === 1) return;
+  const res = await api().patchFicha(d.instance_id, body);
+  const dia = diaNombre(it.date);
+  const hora0 = it.hora_plantilla ?? it.start;
+  const frase = body.owner
+    ? L(
+        `Pasada a ${body.owner} solo el ${dia}. Los demás días siguen siendo de ${it.owner}.`,
+        `Handed to ${body.owner} for ${dia} only. The other days stay with ${it.owner}.`,
+      )
+    : body.hora || body.fecha
+      ? L(
+          `Movida solo el ${dia}. Los demás días siguen a las ${hora0}.`,
+          `Moved for ${dia} only. The other days stay at ${hora0}.`,
+        )
+      : L(
+          `Cambiada solo el ${dia}: ${body.duracion_min} min. Los demás días no se tocan.`,
+          `Changed for ${dia} only: ${body.duracion_min} min. The other days are not touched.`,
+        );
+  /* «Cambiar del jueves 10 en adelante»: la misma ficha, en la otra posición, con el cambio ya puesto */
+  const prefill = {};
+  if (body.hora) prefill.preferred_time = body.hora;
+  if (body.duracion_min) prefill.duration_min = body.duracion_min;
+  if (body.owner) prefill.owner = body.owner;
+  toastLink(frase, L(`Cambiar del ${dia} en adelante`, `Change from ${dia} on`), () =>
+    openTicketById(
+      it.ticket_id,
+      { instance_id: d.instance_id, date: res?.fecha ?? patch.date ?? it.date },
+      { pos: 'serie', prefill },
+    ),
+  );
 }
 
 /* ---------------- barra de proyectos ---------------- */
@@ -749,6 +803,7 @@ async function main() {
 
   initBoard({
     onOpen: (id) => {
+      fichaAbierta = null; // desde el kanban no hay día: la ficha abre la próxima pendiente
       setState({ selected: id });
       const t = findTicket(id);
       if (t) openPanel(t, { ...getState().board, agents: getState().meta?.agents });
@@ -842,7 +897,22 @@ async function main() {
         return false;
       }
     },
+    /* c3 (#1515): algo cambió en un día o en la serie. Sin estado optimista: se vuelve a pedir y se
+       reabre el mismo día (con su fecha nueva si se movió), o se cierra si el día ya no está */
+    onFichaChanged: async (t, ficha, next) => {
+      if (next.close) {
+        fichaAbierta = null;
+        closePanel();
+        setState({ selected: null });
+      }
+      await refetchBoard();
+      if (getState().boardMode === 'calendar') await refetchCalendar();
+      if (next.close) return;
+      const ref = ficha ? { ...ficha, date: next.res?.fecha ?? ficha.date } : null;
+      openTicketById(t.id, ref, { pos: next.pos });
+    },
     onClose: () => {
+      fichaAbierta = null;
       closePanel();
       setState({ selected: null, selectedJob: null });
     }, // el panel es uno: ticket o job
@@ -878,17 +948,23 @@ async function main() {
         ensureCalendar();
       }
     },
-    onOpen: (id) => (inAgents() ? jumpToJob(id) : openTicketById(id)),
-    /* T2.9: estampar desde el calendario = completar con evidencia; el motor la devuelve a su ciclo */
-    onStamp: async (it) => {
-      const t = findTicket(it.ticket_id) ?? {
-        id: it.ticket_id,
-        title: it.title,
-        status: it.status,
-        cadence_days: it.cadence_days,
-      };
-      await requestTransition(t, 'done', 'complete');
+    /* c3 (#1515): «Nueva franja», en la barra del calendario */
+    onNuevaFranja: async () => {
+      const res = await nuevaFranjaDialog();
+      if (!res) return;
+      toast(
+        getLang() === 'en'
+          ? `Slot “${res.title ?? ''}” created: ${res.fichas ?? 0} days in the next four weeks.`
+          : `Franja «${res.title ?? ''}» creada: ${res.fichas ?? 0} días en las próximas cuatro semanas.`,
+        'ok',
+      );
+      await refetchCalendar();
     },
+    /* c3: una tarjeta de ficha abre su tarea EN ESE DÍA */
+    onOpen: (id, it) =>
+      inAgents()
+        ? jumpToJob(id)
+        : openTicketById(id, it?.instance_id ? { instance_id: it.instance_id, date: it.date } : null),
     /* T2.8: desde el Año se baja al Mes de ese día */
     onOpenMonth: (d) =>
       inAgents() ? goAgCalendar('month', d, { agCalDaySel: null }) : goCalendar('month', d, { calDaySel: null }),
@@ -897,55 +973,41 @@ async function main() {
     /* T2.6: desde la cabecera de un día de la Semana se baja a ese Día */
     onOpenDay: (d) => (inAgents() ? goAgCalendar('day', d) : goCalendar('day', d)),
     /* T2.5: arrastrar a una hora → POST /schedule; estirar → duration_min.
-       Las recurrentes se proyectan por preferred_time (agenda.py), así que a
-       ellas se les cambia la hora preferida por PATCH (contrato T0.3). */
+       c3 (#1515): sobre una ficha (un día de una que se repite) el arrastre mueve SOLO ese día
+       (PATCH /api/fichas/{id}); ya no hay /shift_next ni hora preferida desde el calendario. */
     onSchedule: async (d, patch) => {
       const agent = getState().agent;
       try {
+        if (d.instance_id) {
+          await moverFicha(d, patch, agent);
+          await refetchCalendar();
+          return;
+        }
         /* #924: soltada en el carril de otro → pasa a ese agente (PATCH owner) y después, la hora */
         const handedTo = patch.owner && patch.owner !== d.owner ? patch.owner : null;
         if (handedTo) await api().patchTicket(d.ticket_id, { agent, owner: handedTo });
         const movedDay = patch.date && d.date && patch.date !== d.date;
-        if (d.cadence) {
-          /* a otro día → mueve SOLO la próxima ocurrencia (la cadencia no cambia) */
-          if (movedDay) await api().shiftNext(d.ticket_id, { agent, date: patch.date });
-          const fields = {};
-          if ('start' in patch && (patch.start || !movedDay || patch.preferredOnly))
-            fields.preferred_time = patch.start ?? '';
-          if (patch.duration_min != null) fields.duration_min = patch.duration_min;
-          if (Object.keys(fields).length) await api().patchTicket(d.ticket_id, { agent, ...fields });
-        } else {
-          const body = {};
-          /* sin hora = todo el día en esa fecha (no se borra la fecha) */
-          if ('start' in patch) {
-            body.scheduled_at = `${patch.date}T${patch.start ?? '00:00'}`;
-            body.all_day = !patch.start;
-          }
-          if (patch.duration_min != null) body.duration_min = patch.duration_min;
-          await api().schedule(d.ticket_id, { agent, ...body });
+        const body = {};
+        /* sin hora = todo el día en esa fecha (no se borra la fecha) */
+        if ('start' in patch) {
+          body.scheduled_at = `${patch.date}T${patch.start ?? '00:00'}`;
+          body.all_day = !patch.start;
         }
+        if (patch.duration_min != null) body.duration_min = patch.duration_min;
+        await api().schedule(d.ticket_id, { agent, ...body });
         if (handedTo)
-          toast(
-            `${tr('Pasada a')} ${handedTo}${patch.start ? ` ${tr('a las')} ${patch.start}` : ''}.${d.cadence ? ' ' + tr('Toda la serie cambia de dueño.') : ''}`,
-            'ok',
-          );
+          toast(`${tr('Pasada a')} ${handedTo}${patch.start ? ` ${tr('a las')} ${patch.start}` : ''}.`, 'ok');
         else
           toast(
-            patch.preferredOnly || (d.cadence && 'start' in patch && !patch.start && !movedDay)
-              ? patch.start
-                ? `Hora preferida: ${patch.start}.`
-                : 'Hora preferida borrada: vuelve a «sin hora», el ciclo no cambia.'
-              : patch.start
-                ? movedDay
-                  ? `${tr('Programada el')} ${fmtDayShort(patch.date)} ${tr('a las')} ${patch.start}.`
-                  : `Programada a las ${patch.start}.`
-                : patch.duration_min != null
-                  ? `Duración: ${patch.duration_min} min.`
-                  : movedDay
-                    ? d.cadence
-                      ? `${tr('Próxima ocurrencia movida al')} ${fmtDayShort(patch.date)}; ${tr('la cadencia no cambia.')}`
-                      : `${tr('Movida al')} ${fmtDayShort(patch.date)}, ${tr('todo el día.')}`
-                    : 'Sin hora: queda para todo el día.',
+            patch.start
+              ? movedDay
+                ? `${tr('Programada el')} ${fmtDayShort(patch.date)} ${tr('a las')} ${patch.start}.`
+                : `Programada a las ${patch.start}.`
+              : patch.duration_min != null
+                ? `Duración: ${patch.duration_min} min.`
+                : movedDay
+                  ? `${tr('Movida al')} ${fmtDayShort(patch.date)}, ${tr('todo el día.')}`
+                  : 'Sin hora: queda para todo el día.',
             'ok',
           );
         await refetchCalendar();

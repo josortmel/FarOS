@@ -17,10 +17,12 @@ import logging
 import os
 import queue
 import re
+import shutil
 import sqlite3
 import threading
 import time
 import unicodedata
+import urllib.parse
 import uuid
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -32,7 +34,15 @@ CLASES = ("revista", "lectura", "faro", "resultado", "documentacion", "informe")
 PUBLICABLES = (
     "faro",
     "informe",
-)  # sus HTML interactivos se publican para abrirlos aparte (#1279: los informes también)
+)  # sus HTML se publican para abrirlos aparte (#1279: los informes también; #1541: también los estáticos)
+
+
+def es_pagina(ruta) -> bool:
+    """#1541 (Pepe, 10-dic): un .html/.htm es una página, tenga script o no. En una clase publicable se publica para
+    abrirla aparte; «interactivo» queda solo para lo que necesita su CSP (su /content es {abrir})."""
+    return str(ruta).lower().endswith((".html", ".htm"))
+
+
 EXTRACTO_MAX = 16 * 1024
 LEER_MAX = 8 * 1024 * 1024
 
@@ -418,13 +428,110 @@ PUBLICADO_RE = re.compile(r"[0-9]+-[a-z0-9-]{1,60}[.]html")
 
 
 def _borrar_publicado(env: Entorno, nombre: str | None) -> None:
-    """Borra una copia de publicado/. Solo nombres con la forma exacta que genera _publicar: una fila
-    manipulada (`../x`) no puede hacer borrar nada fuera de la carpeta."""
+    """Borra una copia de publicado/ y su carpeta de recursos (#1546). Solo nombres con la forma exacta que
+    genera _publicar: una fila manipulada (`../x`) no puede hacer borrar nada fuera de la carpeta."""
     if nombre and PUBLICADO_RE.fullmatch(nombre):
         try:
             (env.publicado_dir / nombre).unlink()
         except OSError:
             pass
+        shutil.rmtree(env.publicado_dir / _carpeta_recursos(nombre), ignore_errors=True)
+
+
+# #1546: los recursos relativos de una página (imágenes, estilos, scripts) viajan con ella a publicado/<nombre>_r/.
+_REF_ATTR = re.compile(r"""(\b(?:src|href|poster)\s*=\s*)(["'])(.*?)\2""", re.I | re.S)
+_URL_CSS = re.compile(r"""url\(\s*(["']?)([^"')]+)\1\s*\)""", re.I)
+_RECURSO_TEXTO = {".css", ".js", ".mjs", ".json", ".svg", ".txt", ".md", ".csv", ".xml", ".vtt", ".srt", ".map"}
+RECURSO_MAX = 200 * 1024 * 1024  # un binario (imagen, vídeo) más grande no se copia
+
+
+def _carpeta_recursos(nombre: str) -> str:
+    return nombre[: -len(".html")] + "_r"
+
+
+def _ruta_relativa(ref: str) -> str | None:
+    """La parte de fichero de una referencia relativa, o None si no lo es: vacía, ancla, absoluta, con esquema
+    (también «C:»), o un enlace a otra página HTML (esa página se publica por su cuenta, o no)."""
+    if not ref or ref.startswith(("#", "/", "\\")) or re.match(r"[a-zA-Z][a-zA-Z0-9+.-]*:", ref):
+        return None
+    camino = re.split(r"[?#]", ref, maxsplit=1)[0]
+    if not camino or camino.lower().endswith((".html", ".htm")):
+        return None
+    return urllib.parse.unquote(camino)
+
+
+def _dentro(base: Path, objetivo: Path) -> Path | None:
+    """El fichero, si existe y queda DENTRO de la carpeta de la página (nada de «../», ni un enlace que salga)."""
+    try:
+        f = objetivo.resolve()
+        f.relative_to(base)
+    except (OSError, ValueError):
+        return None
+    return f if f.is_file() else None
+
+
+def _con_recursos(env: Entorno, nombre: str, real: str, datos: bytes) -> bytes:
+    """Copia a publicado/<nombre>_r/ los recursos relativos de la página que existen dentro de su carpeta, con la
+    misma estructura (así el url() de un CSS copiado sigue resolviendo, y lo que pide su CSS viaja también), y
+    devuelve el HTML con esas referencias apuntando ahí. Los de texto pasan el filtro de secretos; el que no lo pasa
+    no se copia y su referencia se queda como estaba. latin-1 ida y vuelta: los bytes de la página no cambian salvo
+    el prefijo añadido."""
+    base = Path(real).resolve().parent
+    rdir = env.publicado_dir / _carpeta_recursos(nombre)
+    tmp = rdir.with_name(rdir.name + ".tmp")
+    shutil.rmtree(tmp, ignore_errors=True)
+    hechos: dict[Path, bool] = {}
+
+    def copiar(f: Path) -> bool:
+        if f in hechos:
+            return hechos[f]
+        hechos[f] = False
+        destino = tmp / f.relative_to(base)
+        try:
+            if f.suffix.lower() in _RECURSO_TEXTO:
+                if f.stat().st_size > LEER_MAX:
+                    return False
+                contenido = f.read_bytes()
+                texto = contenido.decode("utf-8", errors="replace")
+                if hay_secretos(texto, env):
+                    log.warning("biblioteca: %s no viaja con su página (coincide con el escaneo de secretos)", f)
+                    return False
+                destino.parent.mkdir(parents=True, exist_ok=True)
+                destino.write_bytes(contenido)
+                hechos[f] = True
+                if f.suffix.lower() == ".css":
+                    for u in _URL_CSS.finditer(texto):
+                        rel = _ruta_relativa(u.group(2).strip())
+                        g = _dentro(base, f.parent / rel) if rel else None
+                        if g:
+                            copiar(g)
+            elif f.stat().st_size <= RECURSO_MAX:
+                destino.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(f, destino)
+                hechos[f] = True
+        except OSError as e:
+            log.warning("biblioteca: %s no viaja con su página (%s)", f, e)
+        return hechos[f]
+
+    def cambiar(mo: re.Match) -> str:
+        valor = mo.group(3)
+        try:
+            ref = valor.encode("latin-1").decode("utf-8")
+        except UnicodeDecodeError:
+            ref = valor
+        rel = _ruta_relativa(ref)
+        f = _dentro(base, base / rel) if rel else None
+        if f and copiar(f):
+            return f"{mo.group(1)}{mo.group(2)}{rdir.name}/{valor}{mo.group(2)}"
+        return mo.group(0)
+
+    html = _REF_ATTR.sub(cambiar, datos.decode("latin-1"))
+    shutil.rmtree(rdir, ignore_errors=True)
+    if any(hechos.values()):
+        os.replace(tmp, rdir)
+        return html.encode("latin-1")
+    shutil.rmtree(tmp, ignore_errors=True)
+    return datos
 
 
 def _publicar(env: Entorno, item_id: int, titulo: str, real: str, texto: str, previo: str | None) -> str:
@@ -443,6 +550,7 @@ def _publicar(env: Entorno, item_id: int, titulo: str, real: str, texto: str, pr
         return ""
     nombre = f"{item_id}-{_slug(titulo)}.html"
     env.publicado_dir.mkdir(parents=True, exist_ok=True)
+    datos = _con_recursos(env, nombre, real, datos)  # #1546: solo añade el prefijo de su carpeta de recursos
     tmp = env.publicado_dir / (nombre + ".tmp")
     tmp.write_bytes(datos)
     os.replace(tmp, env.publicado_dir / nombre)
@@ -615,13 +723,13 @@ def _registrar_dentro(conn, env, raiz, real, clave, origen, proyecto, borrar):
             (raiz["clase"], titulo, fecha, proyecto, tamano, mtime, interactivo, html_pub, ahora, item_id),
         )
     publicado = previo
-    if raiz["clase"] in PUBLICABLES and interactivo and not es_dir:
+    if raiz["clase"] in PUBLICABLES and not es_dir and es_pagina(real):
         # '' = retenido (secretos / tamaño): sigue retenido mientras no cambie el fichero.
         vigente = (
             fila is not None
             and fila["mtime"] == mtime
             and previo is not None
-            and (previo == "" or (env.publicado_dir / previo).is_file())
+            and (previo == "" or ((env.publicado_dir / previo).is_file() and _recursos_al_dia(env)))
         )
         if not vigente:
             publicado = _publicar(env, item_id, titulo, real, texto, previo)
@@ -662,15 +770,26 @@ def _candidatas(raiz) -> list[str] | None:
         return None
 
 
-def _falta_su_copia(env: Entorno, raiz: dict, fila) -> bool:
-    """Un interactivo de `faro` sin copia publicada válida: NULL = nunca se publicó (o volvió de
+def _falta_su_copia(env: Entorno, raiz: dict, fila, ruta) -> bool:
+    """Una página (#1541: interactiva o no) de una clase publicable sin copia publicada válida: NULL = nunca se publicó (o volvió de
     ausente), nombre = la copia ya no está. '' (retenido por secretos/tamaño) no cuenta: no se
     reescanea mientras el fichero no cambie."""
-    if raiz["clase"] not in PUBLICABLES or not fila["interactivo"]:
+    if raiz["clase"] not in PUBLICABLES or not es_pagina(ruta):
         return False
     if fila["publicado"] is None:
         return True
+    if fila["publicado"] and not _recursos_al_dia(env):
+        return True  # #1546: publicada antes de que viajaran los recursos
     return fila["publicado"] != "" and not (env.publicado_dir / fila["publicado"]).is_file()
+
+
+# #1546, 17-dic: las páginas publicadas antes de la 3.3.63 no llevan sus recursos, y una página que no cambia no se
+# vuelve a publicar nunca. Sin la marca, la pasada las publica otra vez todas (una sola vez) y al acabar la deja.
+MARCA_RECURSOS = "recursos_1546.marca"
+
+
+def _recursos_al_dia(env: Entorno) -> bool:
+    return (env.publicado_dir / MARCA_RECURSOS).is_file()
 
 
 CANDADO_MAX_S = 0.05  # como mucho ~50 ms con una transacción de escritura abierta (y nunca mientras se lee un fichero)
@@ -786,7 +905,7 @@ def recorrer(conn, env: Entorno | None = None, detener=None) -> dict:
                     and fila["clase"] == raiz["clase"]
                     and not os.path.isdir(real)
                     and fila["estado"] == "presente"
-                    and not _falta_su_copia(env, raiz, fila)
+                    and not _falta_su_copia(env, raiz, fila, real)
                     and fila["mtime"] == st.st_mtime
                     and fila["tamano"] == st.st_size
                     and not (
@@ -863,6 +982,8 @@ def recorrer(conn, env: Entorno | None = None, detener=None) -> dict:
                 )
         conn.commit()
         _barrer_huerfanos(conn, env)
+        if env.publicado_dir.is_dir() and not _recursos_al_dia(env):
+            (env.publicado_dir / MARCA_RECURSOS).write_text(_ahora(), encoding="utf-8")  # #1546: ya se republicó todo
     except Exception:
         log.exception("biblioteca: recorrer falló al cerrar la pasada")
     return res
@@ -880,6 +1001,10 @@ def _barrer_huerfanos(conn, env: Entorno) -> None:
                 f.unlink()
             except OSError:
                 pass
+        elif f.is_dir() and (
+            f.name.endswith("_r.tmp") or (f.name.endswith("_r") and f.name[:-2] + ".html" not in citados)
+        ):
+            shutil.rmtree(f, ignore_errors=True)  # #1546: la carpeta de recursos de una página que ya no se publica
 
 
 # ------------------------------------------------------------------ ganchos (Spec §3)
